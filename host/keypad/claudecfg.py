@@ -11,21 +11,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .config import MAX_CONTINUES, write_atomic
+from .config import write_atomic
 
-# Blocking hooks wait for a key press; the agent enforces behavior.timeout (at most 3600 s), so
-# Claude Code only cuts a hook off after that plus a grace (a hung agent, not a slow answer).
-BLOCKING_TIMEOUT = 3600 + 30
-QUICK_TIMEOUT = 15
+QUICK_TIMEOUT = 10  # no hook waits for anything: each tells the agent and answers {} at once
 KEEP_BACKUPS = 5
 
-# event -> (waits for a key press, tool matcher). The hooks only decide; the live feed comes from the transcript.
-# PreToolUse is only for AskUserQuestion.
+# event -> tool matcher. The hooks only report where a session is in its turn; nothing is decided.
+# PreToolUse is only for AskUserQuestion (a question waits for you).
 EVENTS = {
-    "SessionStart": (False, ""), "SessionEnd": (False, ""), "UserPromptSubmit": (False, ""),
-    "PreToolUse": (True, "AskUserQuestion"),
-    "PermissionRequest": (True, ""), "Stop": (True, ""),
+    "SessionStart": "", "SessionEnd": "", "UserPromptSubmit": "", "PreToolUse": "AskUserQuestion",
+    "PermissionRequest": "", "Notification": "", "Stop": "", "StopFailure": "",
 }
+# Left by older versions (which asked "continue?" on the keypad): removed on install.
+OLD_ENV = ("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP",)
 
 
 def home() -> Path:
@@ -119,19 +117,24 @@ def _strip(hooks: dict[str, Any]) -> None:
 
 
 def install(binary: str) -> None:
-    """Adds hooks for binary, and raises Claude Code's own Stop-hook block cap to MAX_CONTINUES."""
+    """Adds hooks for binary (replacing any of ours)."""
     m = _read_settings()
     hooks = m.get("hooks") if isinstance(m.get("hooks"), dict) else {}
     _strip(hooks)
-    for ev, (waits, matcher) in EVENTS.items():
-        entry = {"type": "command", "command": binary, "args": ["hook", ev],
-                 "timeout": BLOCKING_TIMEOUT if waits else QUICK_TIMEOUT}
+    for ev, matcher in EVENTS.items():
+        entry = {"type": "command", "command": binary, "args": ["hook", ev], "timeout": QUICK_TIMEOUT}
         hooks.setdefault(ev, []).append({**({"matcher": matcher} if matcher else {}), "hooks": [entry]})
     m["hooks"] = hooks
-    env = m.get("env") if isinstance(m.get("env"), dict) else {}
-    env["CLAUDE_CODE_STOP_HOOK_BLOCK_CAP"] = str(MAX_CONTINUES)
-    m["env"] = env
+    _drop_old_env(m)
     _write_settings(m)
+
+
+def _drop_old_env(m: dict[str, Any]) -> None:
+    if isinstance(m.get("env"), dict):
+        for k in OLD_ENV:
+            m["env"].pop(k, None)
+        if not m["env"]:
+            del m["env"]
 
 
 def uninstall() -> None:
@@ -141,10 +144,7 @@ def uninstall() -> None:
         _strip(m["hooks"])
         if not m["hooks"]:
             del m["hooks"]
-    if isinstance(m.get("env"), dict):
-        m["env"].pop("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP", None)
-        if not m["env"]:
-            del m["env"]
+    _drop_old_env(m)
     _write_settings(m)
 
 

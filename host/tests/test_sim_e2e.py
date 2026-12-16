@@ -1,6 +1,6 @@
 """The whole product, no hardware: the real host (Agent, Hub, hooks, dialogs) talking to the real firmware
-UI and key logic (firmware/sim). Claude Code's hook calls go in, key presses on the simulated keypad
-come out as decisions.
+UI and key logic (firmware/sim). Claude Code's hook calls go in; the simulated keypad shows the sessions,
+and its keys come back as "show" and "bring to front" requests.
 
     python firmware/sim/build.py   (once, and after firmware changes)
 """
@@ -180,147 +180,72 @@ def rig(home):
 PERMISSION = {"tool_name": "Bash", "tool_input": {"command": "pytest -q", "description": "Run the tests"}}
 
 
-def test_a_permission_prompt_is_answered_with_a_number_key(rig):
+
+class FakeFocus:
+    def __init__(self):
+        self.asked = []
+
+    def activate(self, loc, title=""):
+        self.asked.append(loc)
+        return True
+
+    def front(self):
+        return None
+
+    def showing(self, loc, fr):
+        return False
+
+    def supported(self):
+        return True
+
+
+def settle(r, ms=600):
+    time.sleep(0.4)
+    r.kp.wait(ms)
+
+
+def test_a_session_asking_comes_to_the_front_and_a_key_brings_its_tab_up(rig):
     r = rig()
-    r.agent.hook(Ctx(), "SessionStart", {"session_id": SID, "cwd": "/work/money-mind"})
-    r.hook_async("p", "PermissionRequest", dict(PERMISSION))
-    s = r.wait_screen()
-    r.kp.shot("permission")
-    assert s["items"] == ["Yes", "No"]
-    r.kp.pick(1)
-    assert r.result("p")["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+    r.agent.focuser = FakeFocus()
+    a = {"session_id": "aaaaaaaa-1", "cwd": "/w/one", "locator": {"chain": [[11, "wt.exe"]]}}
+    b = {"session_id": "bbbbbbbb-2", "cwd": "/w/two", "locator": {"chain": [[22, "wt.exe"]]}}
+    r.agent.hook(Ctx(), "SessionStart", dict(a))
+    r.agent.hook(Ctx(), "SessionStart", dict(b))
+    r.agent.hook(Ctx(), "UserPromptSubmit", {**a, "prompt": "go"})
+    settle(r)
+    out = r.agent.hook(Ctx(), "PermissionRequest", {**b, "tool_name": "Bash", "tool_input": {"command": "ls"}})
+    assert out == {}, "the keypad never decides"
+    settle(r)
+    st = [m for m in r.kp.sent if m["t"] == "status"][-1]
+    assert st["sel"] == "bbbbbbbb" and st["sessions"][[x["id"] for x in st["sessions"]].index("bbbbbbbb")]["state"] == "attention"
+    r.kp.shot("attention")
+    r.kp.key(0)  # the knob press: bring the shown session's tab to the front
+    deadline = time.time() + 3
+    while not r.agent.focuser.asked and time.time() < deadline:
+        time.sleep(0.02)
+    assert r.agent.focuser.asked == [{"chain": [[22, "wt.exe"]]}]
 
 
-def test_no_on_the_keypad_denies(rig):
+def test_a_number_key_shows_that_session_and_again_brings_it_up(rig):
     r = rig()
-    r.hook_async("p", "PermissionRequest", dict(PERMISSION))
-    r.wait_screen()
-    r.kp.pick(2)
-    assert r.result("p")["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+    r.agent.focuser = FakeFocus()
+    for sid in ("aaaaaaaa-1", "bbbbbbbb-2"):
+        r.agent.hook(Ctx(), "SessionStart", {"session_id": sid, "cwd": "/w/" + sid[:1], "locator": {"chain": [[1, sid]]}})
+    settle(r)
+    r.kp.key(2)
+    settle(r)
+    assert r.agent.sessions.current().id == "bbbbbbbb-2"
+    r.kp.key(2)
+    deadline = time.time() + 3
+    while not r.agent.focuser.asked and time.time() < deadline:
+        time.sleep(0.02)
+    assert r.agent.focuser.asked == [{"chain": [[1, "bbbbbbbb-2"]]}]
 
 
-def test_esc_cannot_dismiss_a_permission_prompt(rig):
+def test_claude_finishing_lights_the_keypad(rig):
     r = rig()
-    r.hook_async("p", "PermissionRequest", dict(PERMISSION))
-    r.wait_screen()
-    r.kp.key(5)
-    time.sleep(0.3)
-    assert "p" not in r.results, "Esc must do nothing on a decision"
-    r.kp.pick(1)
-    assert r.result("p")["hookSpecificOutput"]["decision"]["behavior"] == "allow"
-
-
-def test_the_knob_press_selects_the_highlighted_option(rig):
-    r = rig()
-    r.hook_async("p", "PermissionRequest", dict(PERMISSION))
-    r.wait_screen()
-    r.kp.sim.turn(1)  # one detent down: "No"
-    r.kp.key(0)  # the knob press
-    assert r.result("p")["hookSpecificOutput"]["decision"]["behavior"] == "deny"
-
-
-def test_a_question_is_answered_by_number_and_other_goes_to_the_pc(rig):
-    r = rig()
-    q = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [
-        {"question": "Which DB?", "header": "DB", "options": [{"label": "Postgres", "description": "Server"}, {"label": "SQLite"}]}]}}
-    r.hook_async("q", "PreToolUse", dict(q))
-    s = r.wait_screen()
-    r.kp.shot("question")
-    assert s["items"][-1].startswith("Other")
-    r.kp.pick(2)
-    assert r.result("q")["hookSpecificOutput"]["updatedInput"]["answers"] == {"Which DB?": "SQLite"}
-    r.hook_async("q2", "PreToolUse", dict(q))
-    r.wait_screen(2)
-    r.kp.pick(3)  # Other
-    assert r.result("q2") == {}, "free text is typed at the PC"
-
-
-def test_a_multi_select_question_with_the_keys(rig):
-    r = rig()
-    q = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [
-        {"question": "Checks?", "multiSelect": True, "options": [{"label": "lint"}, {"label": "test"}, {"label": "build"}]}]}}
-    r.hook_async("q", "PreToolUse", q)
-    r.wait_screen()
-    r.kp.pick(1)
-    r.kp.pick(3)
-    r.kp.shot("multi")
-    r.kp.sim.turn(3)  # the knob: down to Submit
-    r.kp.key(7)
-    assert r.result("q")["hookSpecificOutput"]["updatedInput"]["answers"] == {"Checks?": "lint, build"}
-
-
-def test_when_claude_finishes_the_keypad_offers_continue(rig):
-    r = rig()
-    r.agent.presence = lambda: (600.0, True)  # away from the PC
-    r.agent.hook(Ctx(), "SessionStart", {"session_id": SID, "cwd": "/work/money-mind"})
-    r.hook_async("s", "Stop", {"last_assistant_message": "Done: the tests pass."})
-    s = r.wait_screen()
+    r.agent.hook(Ctx(), "UserPromptSubmit", {"session_id": SID, "cwd": "/w/app", "prompt": "go"})
+    r.agent.hook(Ctx(), "Stop", {"session_id": SID, "cwd": "/w/app", "last_assistant_message": "Done."})
+    settle(r)
+    assert any("finished" in t["text"] for t in r.kp.toasts())
     r.kp.shot("finished")
-    assert s["items"] == ["continue"]
-    r.kp.pick(1)
-    out = r.result("s")
-    assert out["decision"] == "block" and "continue working" in out["reason"]
-
-
-def test_esc_on_the_finished_screen_leaves_claude_stopped(rig):
-    r = rig()
-    r.agent.presence = lambda: (600.0, True)
-    r.hook_async("s", "Stop", {"last_assistant_message": "Done."})
-    r.wait_screen()
-    r.kp.key(5)
-    assert r.result("s") == {}
-
-
-def test_the_keypad_lights_up_when_claude_finishes_at_the_pc(rig):
-    r = rig()
-    r.agent.presence = lambda: (3.0, True)
-    assert r.agent.hook(Ctx(), "Stop", {"session_id": SID, "cwd": "/work/money-mind", "last_assistant_message": "ok"}) == {}
-    end = time.time() + 3
-    while not r.kp.toasts():
-        assert time.time() < end, "no light-up"
-        time.sleep(0.01)
-    r.kp.shot("finished-toast")
-    assert r.kp.toasts()[0]["text"] == "Claude finished: money-mind"
-
-
-def test_requests_from_two_sessions_are_shown_one_after_the_other(rig):
-    r = rig()
-    r.hook_async("a", "PermissionRequest", {**PERMISSION, "session_id": "aaaa-1111"})
-    r.wait_screen()
-    r.hook_async("b", "PermissionRequest", {**PERMISSION, "session_id": "bbbb-2222", "cwd": "/work/api"})
-    time.sleep(0.3)
-    assert len(r.kp.screens()) == 1, f"the second request waits its turn (and no screen was sent twice): {[(m['t'], m.get('id')) for m in r.kp.sent]}"
-    r.kp.pick(1)
-    assert r.result("a")["hookSpecificOutput"]["decision"]["behavior"] == "allow"
-    end = time.time() + 5
-    while len({m["id"] for m in r.kp.screens()}) < 2:
-        assert time.time() < end
-        time.sleep(0.01)
-    r.kp.wait(400)
-    s = r.kp.screens()[-1]
-    assert s["project"] == "api"
-    r.kp.shot("second-session")
-    r.kp.pick(2)
-    assert r.result("b")["hookSpecificOutput"]["decision"]["behavior"] == "deny"
-
-
-def test_pausing_keeps_every_request_on_the_pc(rig):
-    r = rig()
-    r.agent.set_paused(True)
-    assert r.agent.hook(Ctx(), "PermissionRequest", {"session_id": SID, "cwd": "/w/x", **PERMISSION}) == {}
-    assert not r.kp.screens()
-
-
-def test_a_lost_answer_is_repeated_when_the_screen_comes_again(rig):
-    r = rig()
-    r.hook_async("p", "PermissionRequest", dict(PERMISSION))
-    s = r.wait_screen()
-    r.kp.sim.tx.clear()
-    # the answer is pressed but "lost on the way": the host side never sees it
-    with r.kp._lock:
-        r.kp.sim.pick(1)
-        lost = [m for m in r.kp.sim.tx if m["t"] == "press"]
-        r.kp.sim.tx.clear()
-    assert lost and lost[0]["id"] == s["id"]
-    r.hub.conns()[0].send(s)  # the host re-sends the screen (a reconnect does this)
-    assert r.result("p")["hookSpecificOutput"]["decision"]["behavior"] == "allow", "the keypad repeats its answer"

@@ -51,6 +51,24 @@ def connected(r: Rig, dev="kp-000001") -> bool:
     return (c := r.hub.get(dev)) is not None and c.live
 
 
+class FakeFocus:
+    def __init__(self, asked):
+        self.asked = asked
+
+    def activate(self, loc, title=""):
+        self.asked.append(loc)
+        return True
+
+    def front(self):
+        return None
+
+    def showing(self, loc, fr):
+        return False
+
+    def supported(self):
+        return True
+
+
 def test_the_hub_dials_a_paired_keypad_and_syncs_state_over_encrypted_wifi(rig):
     fw = FakeFirmware("kp-000001", {"h-aaaa": KEY})
     r = rig(fw)
@@ -64,15 +82,16 @@ def test_the_hub_dials_a_paired_keypad_and_syncs_state_over_encrypted_wifi(rig):
     fw.close()
 
 
-def test_a_permission_prompt_is_answered_over_the_real_link(rig):
+def test_a_key_on_the_keypad_brings_the_session_to_the_front(rig):
     fw = FakeFirmware("kp-000001", {"h-aaaa": KEY})
-    fw.policy = lambda s: {"key": 7, "act": "pick", "idx": 0}
     r = rig(fw)
+    asked = []
+    r.agent.focuser = FakeFocus(asked)
     assert fw.wait(lambda: connected(r))
-    out = r.agent.hook(Ctx(), "PermissionRequest", {"session_id": "s1", "cwd": "/w/app", "tool_name": "Bash",
-                                                    "tool_input": {"command": "ls"}})
-    assert out["hookSpecificOutput"]["decision"]["behavior"] == "allow"
-    assert fw.screens[0]["items"] == ["Yes", "No"]
+    r.agent.hook(Ctx(), "SessionStart", {"session_id": "s1-abcdefgh", "cwd": "/w/app", "locator": {"chain": [[7, "wt.exe"]]}})
+    fw.send({"t": "focus", "sid": "s1-abcde"})
+    assert fw.wait(lambda: asked), "the keypad's key did not reach the focus module"
+    assert asked[0] == {"chain": [[7, "wt.exe"]]}
     fw.close()
 
 
@@ -87,20 +106,16 @@ def test_a_dropped_link_comes_back_by_itself(rig):
     fw.close()
 
 
-def test_a_screen_open_during_a_drop_is_shown_again_after_reconnecting(rig):
+def test_the_sessions_are_sent_again_after_a_drop(rig):
     fw = FakeFirmware("kp-000001", {"h-aaaa": KEY})
     r = rig(fw)
     assert fw.wait(lambda: connected(r))
-    result = {}
-    threading.Thread(target=lambda: result.update(out=r.agent.hook(Ctx(), "PermissionRequest", {
-        "session_id": "s1", "cwd": "/w/app", "tool_name": "Bash", "tool_input": {"command": "ls"}})), daemon=True).start()
-    assert fw.wait(lambda: fw.screens)
+    r.agent.hook(Ctx(), "UserPromptSubmit", {"session_id": "s1-abcdefgh", "cwd": "/w/app", "prompt": "go"})
+    assert fw.wait(lambda: any(m["t"] == "status" and m["sessions"] for m in fw.received))
     fw.drop()
-    assert fw.wait(lambda: len(fw.screens) >= 2, 30), "the open screen was not re-sent on reconnect"
-    assert fw.screens[1]["id"] == fw.screens[0]["id"]
-    fw.send({"t": "press", "id": fw.screens[0]["id"], "key": 7, "act": "pick", "idx": 0})
-    assert fw.wait(lambda: "out" in result)
-    assert result["out"]["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+    fw.received.clear()
+    assert fw.wait(lambda: any(m["t"] == "status" and m["sessions"] and m["sessions"][0]["state"] == "thinking"
+                               for m in fw.received), 30), "the sessions were not sent again on reconnect"
     fw.close()
 
 

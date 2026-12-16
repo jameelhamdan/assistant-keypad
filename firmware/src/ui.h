@@ -8,4 +8,5 @@
 void uiBegin();
 void uiRender(Model &m);   // draws the full frame; records scroll limits back into m
 void uiBrightness(uint8_t pct);
-bool uiAnimating(const Model &m);   // spinner on screen: redraw often
+bool uiAnimating(const Model &m);   // something moves on screen: redraw often
+Phase uiPhase(const char *word);    // a state word from the host

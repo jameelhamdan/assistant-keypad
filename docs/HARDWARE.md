@@ -35,7 +35,7 @@ Links are Amazon searches, not product pages: listings change. Match the specs, 
               [5]    [6]    [7]    [8]
 ```
 
-The knob moves and scrolls and its press (or 7) selects; on the status screen 1 pauses, 2 shows the next session, 3 and 8 toggle settings, 4 sets the brightness; 5 is back, 6 lists sessions. The layout is fixed in firmware (`KEY_MAP` in `config.h`).
+Each key is a session's key: a press shows that session, a second press brings its terminal to the front. The knob turns through the sessions, its press brings the shown one to the front and holding it steps full-screen icon → details → transcript. The layout is fixed in firmware (`KEY_MAP` in `config.h`).
 
 ## Wiring
 

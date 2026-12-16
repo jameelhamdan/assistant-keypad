@@ -43,9 +43,9 @@ def test_tray_icon_and_labels():
     assert [x["id"] for x in synced(snap)] == ["a"]
 
 
-def test_the_tray_is_off_when_paused_or_without_a_keypad():
-    s = {"keypads": [{"id": "kp-1"}], "sessions": [{"state": "working"}]}
-    assert tray_look(s)[0] == "sessions" and tray_look({**s, "paused": True})[0] == "off"
+def test_the_tray_is_off_without_a_keypad():
+    s = {"keypads": [{"id": "kp-1"}], "sessions": [{"phase": "thinking"}]}
+    assert tray_look(s)[0] == "sessions" and tray_look({**s, "keypads": []})[0] == "off"
     assert tray_look({**s, "keypads": []})[0] == "off" and tray_look({**s, "sessions": []})[0] == "ready"
 
 

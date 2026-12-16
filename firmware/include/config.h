@@ -9,7 +9,7 @@
 #define KEYPAD_FW_VERSION "dev"   // release builds pass the tag (Makefile, CI)
 #endif
 
-constexpr int PROTOCOL_VERSION = 4;
+constexpr int PROTOCOL_VERSION = 5;
 constexpr uint16_t TCP_PORT = 7470;
 
 #if !defined(NATIVE_TEST) && (!defined(ARDUINO_USB_CDC_ON_BOOT) || ARDUINO_USB_CDC_ON_BOOT == 0)
@@ -26,17 +26,15 @@ constexpr uint8_t KEY_MAP[NUM_ROWS][NUM_COLS] = {{1, 2, 3, 4}, {5, 6, 7, 8}};
 constexpr uint8_t NUM_KEYS = 8;
 constexpr uint8_t KEY_ENC = 0;                   // encoder push switch
 
-// The fixed layout, modelled on Claude Code's keyboard use:
-//   [1] [2] [3] [4]          status screen only (never decide anything):
-//   [5] [6] [7] [8]            1 pause/resume   2 next session   3 "ask when finished"   4 brightness   8 alert
-//                            knob turn: move the cursor / scroll
-//                            knob press, 7: Enter (select)
-//                            5    Esc: back, or leave the request to the PC (encoder click: same,
-//                                 so a stray knob press never decides anything)
-//                            6    sessions
+// The layout: every key is a session's key.
+//   [1] [2] [3] [4]          home screen: a key shows the session on that key; the same key again
+//   [5] [6] [7] [8]            brings its terminal tab to the front
+//                            knob turn: previous / next session (transcript: scroll)
+//                            knob press: bring the shown session's tab to the front
+//                            knob hold: full-screen icon -> details card -> transcript -> icon
+//                            transcript screen: 5 back, 7 bring to front, 1 brightness, 8 finished alert
 constexpr uint8_t KEY_UP = 9, KEY_DOWN = 10;     // what a knob turn is called inside the app: above the physical keys 1-8
-constexpr uint8_t KEY_ESC = 5, KEY_SESSIONS = 6, KEY_ENTER = 7;
-constexpr uint8_t KEY_PAUSE = 1, KEY_NEXT = 2, KEY_ASK = 3, KEY_BRIGHT = 4, KEY_ALERT = 8;   // status screen
+constexpr uint8_t KEY_ESC = 5, KEY_ENTER = 7, KEY_BRIGHT = 1, KEY_ALERT = 8;
 
 constexpr int ENC_SW_PIN = 1;
 constexpr int ENC_DT_PIN = 2;
@@ -51,13 +49,15 @@ constexpr int16_t SCREEN_W = 320, SCREEN_H = 170;
 
 // ---- Timing (ms) ------------------------------------------------------------------
 constexpr uint32_t DEBOUNCE_MS = 30;
-constexpr uint32_t STALE_PRESS_MS = 150;   // a press must start this long after its screen appeared
+constexpr uint32_t LONG_PRESS_MS = 600;    // a knob held this long opens the transcript
+constexpr uint32_t ANIM_MS = 50;           // a frame every 50 ms while something moves on screen
+constexpr uint32_t FLASH_MS = 700;         // a session coming to the front is flashed in this long
 constexpr uint32_t KNOB_QUICK_MS = 110;    // detents closer than this scroll text 2 rows at a time...
 constexpr uint32_t KNOB_FAST_MS = 45;      // ...and closer than this, 4
 constexpr uint32_t HOST_TIMEOUT_MS = 6000;
 constexpr uint32_t HANDSHAKE_MS = 5000;
-constexpr uint32_t SENT_MS = 900;
-constexpr uint32_t DIM_AFTER_MS = 60000;   // no key and no request for this long: dim the screen
+constexpr uint32_t SENT_MS = 1500;
+constexpr uint32_t DIM_AFTER_MS = 60000;   // no key and nothing needing you for this long: dim the screen
 constexpr uint8_t DIM_PCT = 8;              // dimmed backlight (or the set brightness, if lower)
 
 // ---- Limits -----------------------------------------------------------------------
@@ -65,4 +65,3 @@ constexpr size_t MSG_MAX = 16384;         // one JSON message from the host (who
 constexpr uint8_t MAX_SESSIONS = 8;
 constexpr uint8_t MAX_LOG = 32;           // mirrored transcript entries of the selected session (scrollable)
 constexpr size_t LOG_POOL = 12288;        // their text, in PSRAM
-constexpr uint8_t MAX_ITEMS = 32;

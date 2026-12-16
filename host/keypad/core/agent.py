@@ -1,5 +1,5 @@
-"""Agent ties sessions, dialogs, keypads and configuration together. It is
-the device-event sink and the Display for dialogs."""
+"""Agent ties sessions, transcripts, keypads and configuration together. It is
+the device-event sink: the keypad shows sessions and asks to bring one's terminal to the front."""
 
 from __future__ import annotations
 
@@ -10,51 +10,47 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .. import config, proto
-from ..proto import Why
-from . import tune
+from .. import config, focus, proto
 from .ctx import Ctx
-from .dialogs import Dialogs
 from .hooks import Hooks
-from .sessions import BUSY_STATES, CONTINUING, IDLE, WORKING, Sessions, short, wire
+from .sessions import ATTENTION, DONE, ERROR, IDLE, THINKING, TOOL, Sessions, short, wire
 from .stats import Stats
 from .text import clip, tool_verb
-from .transcript import CLAUDE, INTERRUPT, RESULT, USER, Tail
+from .transcript import INTERRUPT, USER, Tail
 from .transcript import TOOL as T_TOOL
 
 if TYPE_CHECKING:
     from ..device.hub import Conn, Hub
 
 
-BRIGHTNESS = (20, 50, 80, 100)  # what the status screen's key 4 steps through (%)
+BRIGHTNESS = (20, 50, 80, 100)  # what the brightness key steps through (%)
 POLL_EVERY = 0.3  # s between looks at the sessions' transcripts
+FRONT_EVERY = 1.0  # s between looks at which terminal is in front (only while a session waits to be seen)
+LOCATE_EVERY = 20.0  # s between looks for the Claude Code process of sessions whose terminal is not known
 DISCOVER_WITHIN = 900  # s: transcripts touched this recently belong to sessions already running when the agent starts
-# states in which new transcript lines may change the shown state (not while a request waits on someone)
-FOLLOWABLE = {IDLE, WORKING, CONTINUING}
 
 
 class Agent:
-    def __init__(self, cfg: config.Config, store: config.Store, log: logging.Logger, presence: Callable[[], tuple[float, bool]] | None = None):
+    def __init__(self, cfg: config.Config, store: config.Store, log: logging.Logger,
+                 presence: Callable[[], tuple[float, bool]] | None = None):
         self.log = log
-        self.presence = presence  # seconds since any input at the PC (None = unknown: treated as away)
+        self.presence = presence  # seconds since any input at the PC (shown by `keypad status`)
         self.store = store
         self.hub: Hub | None = None
         self.sessions = Sessions()
         self._cfg_lock = threading.Lock()
         self._cfg = cfg
-        self._paused = False
         self._dirty = threading.Event()
         self.stats = Stats()
-        self.dialogs = Dialogs(self, log, self.stats)
         self._hooks = Hooks(self)
-        self.dialogs.on_change = self.mark_dirty
         self.sessions.on_change = self.mark_dirty
         self._tails: dict[str, Tail] = {}
         self._unreadable: set[str] = set()  # sessions whose transcript could not be understood (logged once)
         self._tail_lock = threading.Lock()
+        self.focuser = focus  # replaced in tests
 
     def hook(self, ctx: Ctx, event: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Claude Code's hook decision; {} means none."""
+        """Claude Code's hook: always {} (no decision); it only updates the sessions."""
         t0 = time.monotonic()
         try:
             return self._hooks.hook(ctx, event, payload)
@@ -72,41 +68,60 @@ class Agent:
             self._cfg = c.copy()
         self.mark_dirty()
 
-    def away(self, seconds: int) -> bool:
-        """Whether nobody has used the PC for `seconds` (true when unknown)."""
-        if seconds <= 0 or self.presence is None:
-            return True
-        idle, ok = self.presence()
-        return not ok or idle >= seconds
-
     def presence_view(self) -> dict[str, Any]:
-        """Whether you are at the PC, as `away` sees it (shown by `keypad status`)."""
+        """Whether you are at the PC (shown by `keypad status`)."""
         idle, ok = self.presence() if self.presence else (0.0, False)
         return {"known": True, "idle": int(idle)} if ok else {"known": False}
-
-    def paused(self) -> bool:
-        return self._paused
-
-    def set_paused(self, p: bool) -> None:
-        self._paused = p
-        self.mark_dirty()
 
     def mark_dirty(self) -> None:
         self._dirty.set()
 
     def run(self, stop: threading.Event) -> None:
-        """Follows the sessions' transcripts and pushes status updates to the
-        keypads until stop is set."""
+        """Follows the sessions' transcripts and pushes status updates to the keypads until stop is set."""
         self.discover()
-        next_poll = 0.0
+        next_poll = next_front = 0.0
+        next_locate = time.monotonic() + LOCATE_EVERY
         while not stop.is_set():
             if self._dirty.wait(POLL_EVERY):
                 time.sleep(0.08)  # coalesce bursts of events
                 self._dirty.clear()
                 self.push_status()
-            if time.monotonic() >= next_poll:
-                next_poll = time.monotonic() + POLL_EVERY
+            now = time.monotonic()
+            if now >= next_poll:
+                next_poll = now + POLL_EVERY
                 self.sync()
+            if now >= next_front:
+                next_front = now + FRONT_EVERY
+                self.check_front()
+            if now >= next_locate:
+                next_locate = now + LOCATE_EVERY
+                self.locate_missing()
+
+    # ---- what the hooks report ----
+
+    def attention(self, sid: str, title: str, detail: str, cwd: str = "") -> None:
+        """Claude Code waits for you in this session (a permission prompt or a question)."""
+        self.sync(sid)
+        self.sessions.touch(sid, ATTENTION, title, detail, cwd)
+
+    def finished(self, sid: str, last: str, cwd: str = "") -> None:
+        """Claude finished its turn."""
+        with self._tail_lock:
+            if t := self._tails.get(sid):
+                t.turn_over()
+        self.sessions.touch(sid, DONE, "Finished", last, cwd)
+        self.update_work(sid)
+        self.check_front()  # finished in the tab you are looking at: nothing to tell you
+        x = self.sessions.get(sid)
+        if x and x.unseen and self.config().behavior.notify_when_finished:
+            self.toast(f"Claude finished: {x.project or short(sid)}", "ok", 4000)
+
+    def failed(self, sid: str, why: str, cwd: str = "") -> None:
+        """The turn ended on an error (API error, rate limit)."""
+        with self._tail_lock:
+            if t := self._tails.get(sid):
+                t.turn_over()
+        self.sessions.touch(sid, ERROR, "Error", why, cwd)
 
     # ---- the live feed: the sessions' transcripts ----
 
@@ -117,15 +132,43 @@ class Agent:
 
         root = root or claudecfg.home() / "projects"
         now = time.time()
+        found: list[tuple[float, Path]] = []
         try:
-            files = [f for f in root.glob("*/*.jsonl") if now - f.stat().st_mtime < DISCOVER_WITHIN]
+            for f in root.glob("*/*.jsonl"):
+                try:  # one unreadable file (a path past Windows' 260 characters) must not hide the others
+                    mtime = f.stat().st_mtime
+                except OSError:
+                    continue
+                if now - mtime < DISCOVER_WITHIN:
+                    found.append((mtime, f))
         except OSError:
             return
-        for f in sorted(files, key=lambda f: f.stat().st_mtime)[-8:]:
+        for _, f in sorted(found)[-8:]:
             if self.sessions.get(f.stem) is None:
                 self.sessions.touch(f.stem, IDLE, "Ready", "")
                 self.sessions.set_transcript(f.stem, str(f))
         self.sync()
+        self.locate_missing()
+
+    def locate_missing(self) -> None:
+        """Finds the terminal of sessions that started before Keypad listened (no SessionStart hook)."""
+        live = self.sessions.live()
+        missing = [(x.id, x.cwd) for x in live if not x.locator and x.cwd]
+        if not missing or not self.focuser.supported():
+            return
+        known = {p for x in live for p, _ in focus.chain(x.locator)}
+        try:
+            from ..focus import procs
+
+            found = procs.match(missing, known)
+        except Exception as e:  # psutil missing or the OS refused: switching just stays unavailable
+            self.log.debug("could not look for Claude Code processes: %s", e)
+            return
+        for sid, loc in found.items():
+            self.sessions.set_locator(sid, loc)
+            self.log.info("found the terminal of session %s (pid %s)", short(sid), loc["chain"][0][0] if loc["chain"] else "?")
+        if found:
+            self.mark_dirty()
 
     def forget(self, sid: str) -> None:
         with self._tail_lock:
@@ -155,47 +198,94 @@ class Agent:
             if tail.mode:
                 self.sessions.set_mode(x.id, tail.mode)
             self.sessions.set_cwd(x.id, tail.cwd)
-            if first or not entries and not moved:
-                changed = changed or first
-                for e in entries if first else []:
+            if first:
+                for e in entries:
                     self.sessions.add_log(x.id, {"k": e.kind, "t": e.text})
-                continue
-            self.follow(x.id, entries, moved)
-            changed = True
+                changed = True
+            elif entries or moved:
+                self.follow(x.id, entries, moved)
+                changed = True
+            changed = self.update_work(x.id) or changed
         if changed:
             self.mark_dirty()
+
+    def update_work(self, sid: str) -> bool:
+        """Subagents and background jobs, from the session's transcript."""
+        with self._tail_lock:
+            t = self._tails.get(sid)
+            work = (t.subagents(), t.bg) if t else (0, 0)
+        return self.sessions.set_work(sid, *work)
 
     def follow(self, sid: str, entries: list, moved: int) -> None:
         """New lines of a session's transcript: log them, and move its state along."""
         for e in entries:
             if e.kind != INTERRUPT:
                 self.sessions.add_log(sid, {"k": e.kind, "t": e.text})
-        if moved and self.dialogs.cancel(sid, "answered on the PC"):
-            self.log.info("session %s moved on while a request was open: the PC answered", short(sid))
         s = self.sessions.get(sid)
-        if not s or s.state not in FOLLOWABLE or not entries:
+        if not s:
             return
-        last = entries[-1]
-        if last.kind == INTERRUPT:
+        with self._tail_lock:
+            t = self._tails.get(sid)
+            tool, detail = t.tool() if t else ("", "")
+        last = entries[-1] if entries else None
+        if last is not None and last.kind == INTERRUPT:
+            with self._tail_lock:
+                if t:
+                    t.turn_over()
             self.sessions.touch(sid, IDLE, "Interrupted", "")
-        elif last.kind == USER:
-            self.sessions.touch(sid, WORKING, "Working", clip(last.text, 160))
-        elif last.kind == T_TOOL:
-            self.sessions.touch(sid, WORKING, tool_verb(last.tool), last.detail)
-        elif last.kind in (CLAUDE, RESULT) and s.state in BUSY_STATES:
-            self.sessions.touch(sid, WORKING, "Working", "")
+            return
+        if s.state in (IDLE, DONE, ERROR):
+            # Only a prompt or a tool call starts new work: Claude's last words of a finished turn may
+            # arrive after its Stop hook.
+            if last is None or last.kind not in (USER, T_TOOL):
+                return
+        elif s.state == ATTENTION and not moved:
+            return  # still waiting for you
+        if tool:
+            self.sessions.touch(sid, TOOL, tool_verb(tool), detail)
+        elif last is not None and last.kind == USER:
+            self.sessions.touch(sid, THINKING, "Thinking", clip(last.text, 160))
+        else:  # Claude's text, a tool's result, or the answer to a request: back to thinking
+            self.sessions.touch(sid, THINKING, "Thinking", "")
 
-    # ---- Display ----
+    # ---- the PC's foreground ----
+
+    def check_front(self) -> None:
+        """A finished session whose terminal tab is in front has been seen."""
+        waiting = [x for x in self.sessions.live() if x.unseen and x.locator]
+        if not waiting:
+            return
+        fr = self.focuser.front()
+        for x in waiting:
+            if self.focuser.showing(x.locator, fr) and self.sessions.seen(x.id):
+                self.log.debug("session %s seen at the PC", short(x.id))
+
+    def bring_to_front(self, sid: str) -> None:
+        """The keypad asked for a session's terminal."""
+        x = self.sessions.find(sid)
+        if x is None:
+            return
+        name = x.project or short(x.id)
+        if not x.locator:
+            self.locate_missing()
+            x = self.sessions.find(sid) or x
+        if not x.locator:
+            self.toast(f"{name}: restart the session to switch to it", "warn", 3000)
+            return
+        if self.focuser.activate(x.locator, x.name):
+            self.sessions.seen(x.id)
+            self.stats.count("focus_ok")
+        else:
+            self.stats.count("focus_failed")
+            self.toast(f"Could not find the terminal of {name}", "warn", 3000)
+
+    # ---- keypads ----
 
     def targets(self) -> list[str]:
         """The keypads that are connected over Wi-Fi."""
         if self.hub is None:
             return []
         return [c.id for c in self.hub.conns() if c.live]
-
-    def send_to(self, dev_id: str, msg: dict[str, Any]) -> None:
-        if self.hub and (c := self.hub.get(dev_id)):
-            c.send(msg)
 
     def toast(self, text: str, level: str = "info", ms: int = 2500) -> None:
         """A short message on every keypad."""
@@ -205,16 +295,7 @@ class Agent:
             if c.live:
                 c.send({"t": "toast", "text": proto.fit(clip(text, 60), proto.TOAST_TEXT), "level": level, "ms": ms})
 
-    def notify(self, text: str) -> None:
-        """Lights up the keypads with a short message (Claude finished and nothing was asked on them)."""
-        if self.config().behavior.notify_when_finished and not self.paused():
-            self.toast(text, "ok", 4000)
-
     def shown_id(self) -> str:
-        """The session the keypads show: the one a request on screen came
-        from, else the one chosen on the keypad or the latest."""
-        if sid := self.dialogs.active_sid():
-            return sid
         cur = self.sessions.current()
         return cur.id if cur else ""
 
@@ -222,29 +303,20 @@ class Agent:
         if self.hub is None:
             return
         live = self.sessions.live()
-        shown = short(self.shown_id())
-        cur = next((x for x in live if short(x.id) == shown), None)
-        sliders = tune.view(cur.cwd) if cur else {}  # the model and effort its project's next session starts with
+        lst = wire(live)
+        sel = short(self.shown_id())
+        if not any(s["id"] == sel for s in lst):
+            sel = lst[0]["id"] if lst else ""
+        log = next((x.log for x in live if short(x.id) == sel), [])
         for c in (c for c in self.hub.conns() if c.live):
-            lst = wire(live)
-            sel = shown
-            if not any(s["id"] == sel for s in lst):
-                sel = lst[0]["id"] if lst else ""
-            st: dict[str, Any] = {"t": "status", "sessions": lst, "sel": sel,
-                                  "queue": self.dialogs.queued(), "paused": self.paused()}
-            if sliders:
-                st["tune"] = sliders
-            c.send(st)
-            c.push_feed(sel, next((x.log for x in live if short(x.id) == sel), []))
-
-    # ---- device events ----
+            c.send({"t": "status", "sessions": lst, "sel": sel})
+            c.push_feed(sel, log)
 
     def connected(self, c: Conn) -> None:
         c.feed = None  # a (re)connected keypad has no transcript yet
         if c.live:  # a cable used for setup shows nothing
             self.stats.count("keypad_connects")
             self.push_status()
-            self.dialogs.reshow(c.id)
 
     def disconnected(self, c: Conn) -> None:
         if c.live:
@@ -252,36 +324,22 @@ class Agent:
         self.mark_dirty()
 
     def message(self, c: Conn, m: dict[str, Any]) -> None:
-        t = m["t"]
-        if t == "press":
-            if not self.dialogs.press(c.id, m):
-                # stale screen on that keypad: send it back to the status screen
-                c.send({"t": "close", "id": m.get("id", ""), "why": Why.STALE})
-        elif t == "session":
-            self.sessions.select(m.get("sid", ""))
+        t, sid = m["t"], str(m.get("sid", ""))
+        if t == "session":
+            self.sessions.select(sid)
             self.mark_dirty()
-        elif t == "tune":
-            self.set_tune(m)
+        elif t == "focus":
+            self.sessions.select(sid)
+            threading.Thread(target=self.bring_to_front, args=(sid,), daemon=True).start()  # may take a second
+        elif t == "seen":
+            if (x := self.sessions.find(sid)) is not None:
+                self.sessions.seen(x.id)
         elif t == "act":
             self.quick_action(c, str(m.get("a", "")))
 
     def quick_action(self, c: Conn, name: str) -> None:
-        """The status screen's keys 1, 3, 4 and 8: pause, "ask when finished", brightness, the alert."""
-        cfg = self.config()
-        b = cfg.behavior
-        if name == "pause":
-            self.set_paused(not self.paused())
-            self.toast("Keypad paused: answer on the PC" if self.paused() else "Keypad resumed", "warn" if self.paused() else "ok", 2500)
-            return
-        if name == "ask":
-            b.ask_when_finished = {"never": 0, "always": 60, "away": -1}[
-                "never" if b.ask_when_finished < 0 else "always" if b.ask_when_finished == 0 else "away"]
-            text = {-1: "never", 0: "always", 60: "only when away"}[b.ask_when_finished]
-            note = f"Finished: ask {text}" if b.ask_when_finished >= 0 else "Finished: never ask"
-        elif name == "alert":
-            b.notify_when_finished = not b.notify_when_finished
-            note = "Finished alert " + ("on" if b.notify_when_finished else "off")
-        elif name == "bright":
+        """Brightness and the finished alert."""
+        if name == "bright":
             d = self.store.device(c.id)
             if d is None:
                 return
@@ -290,44 +348,15 @@ class Agent:
             if self.hub:
                 self.hub.send_settings(c.id)
             self.toast(f"Brightness {level}%", "info", 1500)
-            return
-        else:
-            return
-        self.set_config(cfg)
-        try:
-            config.save(cfg)
-        except OSError as e:
-            self.log.warning("settings not saved: %s", e)
-        self.toast(note, "info", 2000)
-
-    def set_tune(self, m: dict[str, Any]) -> None:
-        """The keypad's sliders: model and effort for the next session in the shown session's project."""
-        x = next((x for x in self.sessions.live() if short(x.id) == str(m.get("sel", ""))), None)
-        if x is None or not x.cwd:
-            return
-        try:
-            model, effort = tune.choose(x.cwd, int(m.get("m", -1)), int(m.get("e", -1)))
-            tune.save(x.cwd, model, effort)
-        except (ValueError, TypeError, OSError) as e:
-            self.log.warning("model/effort not saved project=%s reason=%s", x.project, e)
-            self.toast("Model and effort not saved", "warn", 3000)
-            return
-        self.log.info("model/effort set project=%s model=%s effort=%s", x.project, model, effort)
-        self.toast(f"{x.project}: {model}, effort {effort}", "ok", 3000)
-        self.mark_dirty()
-
-    # ---- screen builders ----
-
-    @staticmethod
-    def picked(press: dict[str, Any]) -> int | None:
-        """The option a press chose, or None (Esc "back")."""
-        idx = press.get("idx")
-        return idx if press.get("act") == "pick" and isinstance(idx, int) else None
-
-    @staticmethod
-    def yes_no(project: str, title: str, question: str) -> dict[str, Any]:
-        """A select screen with 1. Yes / 2. No (option 0 is Yes)."""
-        return {"tpl": "select", "title": title, "project": project, "q": question, "items": ["Yes", "No"]}
+        elif name == "alert":
+            cfg = self.config()
+            cfg.behavior.notify_when_finished = not cfg.behavior.notify_when_finished
+            self.set_config(cfg)
+            try:
+                config.save(cfg)
+            except OSError as e:
+                self.log.warning("settings not saved: %s", e)
+            self.toast("Finished alert " + ("on" if cfg.behavior.notify_when_finished else "off"), "info", 2000)
 
     # ---- snapshot for the tray and CLI ----
 
@@ -338,14 +367,15 @@ class Agent:
         sessions = []
         for x in live:
             v = x.view()
+            v.pop("log", None)
             v["on_keypad"] = short(x.id) in on
             v["feed_ok"] = x.id not in self._unreadable
+            v["can_focus"] = bool(x.locator) and self.focuser.supported()
             sessions.append(v)
         return {
-            "host_id": self.store.host_id(), "paused": self.paused(), "busy": self.dialogs.busy(),
-            "queue": self.dialogs.queued(), "keypads": [c.info() for c in conns],
+            "host_id": self.store.host_id(), "keypads": [c.info() for c in conns],
             "devices": [d.view() for d in self.store.devices()], "problems": dict(self.hub.problems) if self.hub else {},
-            "sessions": sessions,
-            "presence": self.presence_view(), "current": self.shown_id(),
+            "sessions": sessions, "presence": self.presence_view(), "current": self.shown_id(),
             "stats": self.stats.view(),
         }
+

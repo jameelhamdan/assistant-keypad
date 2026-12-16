@@ -1,7 +1,9 @@
 """Builds the keypad simulator (firmware/sim/out/keypad-sim). Needs a C++ compiler: `ziglang` from pip
 (python -m pip install ziglang) works anywhere, or set CXX/CC to g++/gcc. The libraries come from the
 PlatformIO dependency folder, so run `pio run -e keypad` once first.  Usage: python sim/build.py"""
-import os, shutil, subprocess, sys
+import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 

@@ -128,25 +128,25 @@ def cmd_status(args: list[str]) -> None:
         says = "-" if k is None else str(k["paired"]).lower()
         mismatch |= k is not None and k["paired"] != d["paired"]
         rows.append((d["id"], d["name"], f"{k['link']} {k['addr']}" if k else "offline", str(d["paired"]).lower(), says))
-    print(f"host id  {s['host_id']}\npaused   {str(s['paused']).lower()}\n")
+    print(f"host id  {s['host_id']}\n")
     _table(rows)
     if mismatch:
         print("\nThis computer and the keypad disagree about pairing (it was paired from another computer, or "
               "this one lost its key). Tray -> your keypad -> Set up Wi-Fiâ€¦ (over USB) fixes it.")
     print()
-    _table([("SESSION", "PROJECT", "STATE", "FEED", "DETAIL")] +
-           [(x["id"][:8], x["project"], x["state"], "ok" if x["feed_ok"] else "unreadable", f"{x['title']} {x['detail']}")
+    _table([("SESSION", "KEY", "PROJECT", "STATE", "FEED", "SWITCH", "DETAIL")] +
+           [(x["id"][:8], str(x["slot"] + 1), x["project"], x["phase"], "ok" if x["feed_ok"] else "unreadable",
+             "yes" if x["can_focus"] else "no", f"{x['title']} {x['detail']}")
             for x in s["sessions"]])
     _health(s.get("stats") or {})
 
 
 def _health(st: dict) -> None:
-    """Counters since the agent started: dropped presses, reconnects, how long the hooks took."""
+    """Counters since the agent started: reconnects, tab switches, how long the hooks took."""
     counts = st.get("counts") or {}
     print(f"\nHEALTH (agent up {_duration(st.get('uptime', 0))})")
     print(f"  keypad connections  {counts.get('keypad_connects', 0)} ({counts.get('keypad_disconnects', 0)} dropped)")
-    print(f"  presses ignored     {counts.get('press_stale', 0)} stale, {counts.get('press_rejected', 0)} not offered, "
-          f"{counts.get('press_dropped', 0)} lost")
+    print(f"  tab switches        {counts.get('focus_ok', 0)} ({counts.get('focus_failed', 0)} not found)")
     if hooks := st.get("hooks"):
         _table([("HOOK", "CALLS", "AVERAGE", "SLOWEST")] +
                [(e, str(h["n"]), f"{h['avg_ms']} ms", f"{h['max_ms']} ms") for e, h in hooks.items()])

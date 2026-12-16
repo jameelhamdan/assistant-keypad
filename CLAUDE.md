@@ -9,10 +9,10 @@ JUST DO WHAT I ASKED YOU TO SO I CAN CLOSE YOU DOWN AND GO BACK TO THINKING ABOU
 
 App Specific Instructions and Information:
 
-Keypad: ESP32 hardware keypad (screen, 8 keys, knob) for answering Claude Code permission prompts and questions. Talks to the PC over Wi-Fi. macOS and Windows.
+Keypad: ESP32 hardware keypad (screen, 8 keys, knob) that monitors Claude Code sessions (working, agents, background, needs you, finished) and brings a session's terminal tab to the front. Talks to the PC over Wi-Fi. macOS and Windows.
 
 Layout:
-- host/keypad/: Python host app (tray, hooks, server). core/ = sessions, transcript, markdown, dialogs. device/ = discovery, links, hub.
+- host/keypad/: Python host app (tray, hooks, server). core/ = sessions, transcript, markdown, hooks. focus/ = terminal switching. device/ = discovery, links, hub.
 - host/tests/: pytest. fakekeypad.py is an in-process fake keypad.
 - firmware/src/: C++ (PlatformIO). include/config.h holds PROTOCOL_VERSION.
 - firmware/sim/: PC simulator that compiles the real app.cpp/ui.cpp.
@@ -23,16 +23,16 @@ Commands (repo root): make setup, make test, make lint (ruff), make firmware, ma
 Rules:
 - The hook command imports only stdlib, keypad.ipc and keypad.dirs.
 - Protocol changes that only add fields/messages keep `v`. Anything else bumps PROTOCOL_VERSION (config.h) and proto.VERSION.
-- Session states are the five words in core/sessions.py PHASES; ui.cpp must use no others.
-- Nothing is ever auto-approved; on timeout or pause Claude Code falls back to the terminal.
+- Session states are the words in core/sessions.py PHASES; ui.cpp (its "states" section) must use no others.
+- Hooks never decide: every hook returns {} at once. The keypad never sends input to Claude Code.
+- The PC focus changes only on a key press (keypad or tray), never by itself.
 
 Where things live (host/keypad/):
 - __main__.py, cli.py: entry point and commands (tray, agent, install, status).
-- agent_cmd.py: agent process; core/agent.py ties sessions, dialogs, keypads, config together.
-- core/hooks.py: Claude Code hook decisions (empty dict = no decision). hook.py is the hook shim and must stay stdlib-only.
-- core/sessions.py: session registry + PHASES. core/transcript.py: follows session JSONL. core/markdown.py: Markdown for the screen. core/text.py: redaction, clipping, tool summaries.
-- core/tune.py: the keypad's model and effort sliders (project .claude/settings.local.json). core/stats.py: health counters for `keypad status`.
-- core/dialogs.py: dialog queue (one dialog owns keypads at a time, FIFO).
+- agent_cmd.py: agent process; core/agent.py ties sessions, transcripts, focus, keypads, config together.
+- core/hooks.py: Claude Code hooks mark turns (prompt, request, finished); always {}. hook.py is the hook shim and must stay stdlib-only; on SessionStart it sends a locator (parent processes, tty, terminal env).
+- core/sessions.py: session registry, PHASES, key slots, which session is shown. core/transcript.py: follows session JSONL (also counts open tools, subagents, background jobs). core/markdown.py: Markdown for the screen. core/text.py: redaction, clipping, tool summaries.
+- focus/: bring a session's terminal to the front (win.py: window + Windows Terminal tab via UI Automation; mac.py: Terminal/iTerm2 by tty, tmux). core/stats.py: health counters for `keypad status`.
 - device/hub.py: finds/connects/supervises keypads. device/pairing.py: USB setup (scan only during setup, provision). device/links.py: USB serial + Wi-Fi transports. device/discovery.py: mDNS.
 - proto.py: wire messages. secure.py: pairing handshake, HKDF, AES-GCM.
 - ipc.py + server.py: private channel/API between agent, hook, tray.
@@ -43,12 +43,12 @@ Where things live (host/keypad/):
 - No web components: the project is the ESP32 firmware and the tray service only (no HTTP servers, pages or browsers).
 
 Where things live (firmware/src/):
-- main.cpp: setup/loop. app.cpp: protocol handling + key logic. ui.cpp: all rendering (320x170). model.h: state the UI reads.
+- main.cpp: setup/loop. app.cpp: protocol handling + key logic. ui.cpp: all rendering (320x170), animated state icons. model.h: state the UI reads.
 - link.cpp: USB CDC + Wi-Fi/mDNS/AES-GCM. crypto.cpp: HKDF/AES-GCM. store.cpp: NVS settings. ota.cpp: firmware update. input.cpp: keys/knob. power.cpp: battery. mem.h: PSRAM alloc.
 - text/text.cpp: pure wrap/glyph helpers (native-testable). include/config.h: pins, PROTOCOL_VERSION.
 
 Tests:
-- Host: host/tests/test_<module>.py per module (test_hook, test_hooks, test_agent, test_sessions, test_hub, test_dialogs, test_markdown, test_transcript, test_states...). Run one: cd host && .venv/Scripts/python -m pytest tests/test_x.py -q
+- Host: host/tests/test_<module>.py per module (test_hook, test_hooks, test_agent, test_sessions, test_hub, test_markdown, test_transcript, test_states...). Run one: cd host && .venv/Scripts/python -m pytest tests/test_x.py -q
 - Firmware native: firmware/test/test_text. Simulator: firmware/sim (scenarios.py, test_sim.py; build with python firmware/sim/build.py, gallery via shots.py).
 - UI change in ui.cpp/app.cpp: update sim scenarios/tests; docs/img/screens.png is generated by shots.py.
 

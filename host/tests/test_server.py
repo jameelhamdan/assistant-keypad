@@ -18,9 +18,9 @@ def call(srv, method, path, body=None):
 def test_config_round_trip_over_the_api(home):
     srv = server(home)
     _, c = call(srv, "GET", "/config")
-    c["behavior"]["timeout"] = 120
+    c["behavior"]["notify_when_finished"] = False
     assert call(srv, "PUT", "/config", c)[0] == 200
-    assert srv.a.config().behavior.timeout == 120
+    assert srv.a.config().behavior.notify_when_finished is False
 
 
 def test_status_tells_whether_you_are_at_the_pc(home):
@@ -28,14 +28,14 @@ def test_status_tells_whether_you_are_at_the_pc(home):
     assert call(srv, "GET", "/status")[1]["presence"] == {"known": False}
 
 
-def test_the_hook_never_outlasts_the_shim_that_asked(home):
+def test_every_hook_answers_no_decision(home):
     srv = server(home)
-    seen = []
-    srv.a.hook = lambda ctx, event, payload: seen.append(ctx.remaining()) or {}
-    call(srv, "POST", "/hook", {"event": "Stop", "payload": {}, "wait": 320})
-    call(srv, "POST", "/hook", {"event": "Stop", "payload": {}})
-    assert 295 < seen[0] <= 300, "the shim waits 320 s, 20 s of it grace"
-    assert seen[1] is None, "no deadline from an old shim"
+    for ev in ("SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "Stop", "StopFailure", "x"):
+        assert call(srv, "POST", "/hook", {"event": ev, "payload": {"session_id": "s", "tool_name": "Bash"}}) == (200, {})
+
+
+def test_focus_an_unknown_session_is_an_error(home):
+    assert call(server(home), "POST", "/focus", {"id": "nope"})[0] == 400
 
 
 def test_status_carries_health_counters(home):

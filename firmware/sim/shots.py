@@ -1,4 +1,4 @@
-"""Renders every screen and every permission mode into out/gallery.png (contact sheet), no hardware needed.
+"""Renders every screen into out/gallery.png (contact sheet), no hardware needed.
     python firmware/sim/shots.py"""
 import sys
 from pathlib import Path
@@ -6,27 +6,24 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).parent))
-import scenarios as sc  # noqa: E402
-from keypad_sim import Sim  # noqa: E402
+import scenarios as sc
+from keypad_sim import Sim
 
 out = Path(__file__).parent / "out"
 tiles: list[tuple[str, Image.Image]] = []
 with Sim() as kp:
     kp.msg(sc.HELLO); kp.msg(sc.SETTINGS)
-    kp.msg({"t": "status", "sessions": [], "sel": "", "queue": 0, "paused": False})
+    kp.msg({"t": "status", "sessions": [], "sel": ""})
+    kp.wait(1000)
     tiles.append(("no sessions", kp.image()))
-    for mode in sc.MODES:
-        kp.msg(sc.status(mode=mode)); tiles.append((f"mode {mode}", kp.image()))
-    kp.msg(sc.status(state="asking", queue=2)); tiles.append(("asking, 2 queued", kp.image()))
-    kp.msg(sc.status(paused=True)); tiles.append(("paused", kp.image()))
-    kp.msg(sc.status(tune=sc.TUNE)); kp.key(7); kp.key(7); kp.turn(1); tiles.append(("model and effort (key 7)", kp.image()))
-    kp.key(5); kp.key(5)
-    kp.msg(sc.status())
-    for name, scr in sc.SCREENS.items():
-        kp.msg(scr); tiles.append((name, kp.image()))
-        kp.msg({"t": "close", "id": scr["id"], "why": "answered"})
-    kp.msg(sc.status())
-    kp.key(6); tiles.append(("sessions list (key 6)", kp.image()))
+    for state, kw in sc.STATES.items():
+        kp.msg(sc.one(state, **kw)); kp.wait(1000); tiles.append((state, kp.image()))
+    kp.msg(sc.status()); kp.wait(1000); tiles.append(("six sessions: tool shown", kp.image()))
+    kp.hold(0, 800); kp.wait(300); tiles.append(("knob hold: details card", kp.image()))
+    kp.key(3); kp.wait(1000); tiles.append(("key 3: the session asking", kp.image()))
+    kp.turn(1); kp.wait(1000); tiles.append(("knob: next session", kp.image()))
+    kp.msg(sc.status()); kp.msg(sc.feed()); kp.wait(1000)
+    kp.hold(0, 800); kp.wait(300); tiles.append(("knob hold again: transcript", kp.image()))
 w, h, pad, cols = 320 * 2, 170 * 2, 28, 3
 rows = (len(tiles) + cols - 1) // cols
 sheet = Image.new("RGB", (cols * (w + 12) + 12, rows * (h + pad + 12) + 12), (40, 40, 44))

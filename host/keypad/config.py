@@ -16,8 +16,6 @@ from typing import Any
 
 from .dirs import data_dir
 
-MAX_CONTINUES = 20  # consecutive keypad continues: Claude Code's own cap on them, which the installer sets to this
-
 
 def log_dir() -> Path:
     return data_dir() / "logs"
@@ -36,11 +34,8 @@ def state_path() -> Path:
 
 @dataclass
 class Behavior:
-    ask_when_finished: int = 60  # s away from the PC before Claude finishing is asked on the keypad (0 = always, -1 = never)
-    notify_when_finished: bool = True  # light up the keypad when Claude finishes and nothing is asked on it
-    always_for_session: bool = False  # "don't ask again" lasts this Claude Code session only, not for good
+    notify_when_finished: bool = True  # a toast lights the keypad up when Claude finishes in a tab you are not looking at
     auto_update: bool = True  # install new releases by itself (installed builds only); off: the tray offers them
-    timeout: int = 300  # s the keypad waits for an answer before the PC takes over
 
 
 @dataclass
@@ -48,18 +43,7 @@ class Config:
     behavior: Behavior = field(default_factory=Behavior)
 
     def validate(self) -> None:
-        """Clamps values into safe ranges."""
-        b = self.behavior
-
-        def clamp(v: Any, lo: int, hi: int) -> int:
-            try:
-                v = int(v)
-            except (TypeError, ValueError):
-                v = lo
-            return max(lo, min(hi, v))
-
-        b.timeout = clamp(b.timeout, 10, 3600)
-        b.ask_when_finished = clamp(b.ask_when_finished, -1, 3600)
+        """Clamps values into safe ranges (nothing to clamp at present)."""
 
     # ---- (de)serialisation: the same names in YAML and over IPC ----
     def to_dict(self) -> dict[str, Any]:

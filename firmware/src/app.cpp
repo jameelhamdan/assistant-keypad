@@ -1,5 +1,6 @@
-// App logic: host messages -> model, key presses -> host messages, and the
-// safety rules (clean presses only, stale-press guard, answer once per screen).
+// App logic: host messages -> model, key presses -> host messages. The keypad
+// never answers anything for Claude Code: it shows sessions and asks the host
+// to bring one's terminal to the front.
 #include "app.h"
 
 #include <Arduino.h>
@@ -17,6 +18,7 @@
 #include "power.h"
 #include "store.h"
 #include "text/text.h"
+#include "ui.h"
 
 Model model;
 
@@ -33,9 +35,6 @@ struct HostState {
 };
 HostState host;
 
-char lastAnswered[49] = "";
-char cachedPress[256] = "";
-size_t cachedLen = 0;
 uint32_t bootAt = 0;
 uint32_t lastBattery = 0;
 
@@ -112,6 +111,8 @@ void copyText(char *dst, size_t n, const char *src) {
     textSanitize(dst);
 }
 
+int clampInt(int v, int lo, int hi);
+
 Tone toneOf(const char *s) {
     if (!s) return Tone::Accent;
     if (!strcmp(s, "ok")) return Tone::Ok;
@@ -138,61 +139,55 @@ void applySettings(JsonDocument &doc) {
 
 int clampInt(int v, int lo, int hi);
 
+// Something now needs you that did not before: light the screen up.
+bool needsYou(Phase p) { return p == Phase::Attention || p == Phase::Done || p == Phase::Error; }
+
 void applyStatus(JsonDocument &doc) {
     StatusModel &st = model.status;
     char prevSel[sizeof(st.sel)];
     strlcpy(prevSel, st.sel, sizeof(prevSel));
+    bool wasWaiting[MAX_SESSIONS] = {};
+    char wasId[MAX_SESSIONS][9];
+    uint8_t wasN = st.n;
+    for (uint8_t i = 0; i < wasN; i++) {
+        wasWaiting[i] = needsYou(st.s[i].phase);
+        strlcpy(wasId[i], st.s[i].id, sizeof(wasId[i]));
+    }
     st.n = 0;
     uint32_t now = millis();
+    bool urgent = false;
     for (JsonObjectConst s : doc["sessions"].as<JsonArrayConst>()) {
         if (st.n >= MAX_SESSIONS) break;
         SessionInfo &x = st.s[st.n++];
         strlcpy(x.id, s["id"] | "", sizeof(x.id));
+        x.slot = (int8_t)clampInt(s["slot"] | (int)(st.n - 1), 0, MAX_SESSIONS - 1);
         copyText(x.project, sizeof(x.project), s["project"] | "");
         copyText(x.name, sizeof(x.name), s["name"] | "");
-        strlcpy(x.state, s["state"] | "", sizeof(x.state));
+        x.phase = uiPhase(s["state"] | "");
         copyText(x.title, sizeof(x.title), s["title"] | "");
         copyText(x.detail, sizeof(x.detail), s["detail"] | "");
         strlcpy(x.mode, s["mode"] | "", sizeof(x.mode));
+        x.sub = (uint8_t)clampInt(s["sub"] | 0, 0, 99);
+        x.bg = (uint8_t)clampInt(s["bg"] | 0, 0, 99);
         x.startedAt = now - (uint32_t)(s["since"] | 0) * 1000u;
+        x.activeAt = now - (uint32_t)(s["ago"] | 0) * 1000u;
+        if (needsYou(x.phase)) {
+            bool before = false;
+            for (uint8_t i = 0; i < wasN; i++) if (!strcmp(wasId[i], x.id)) before = wasWaiting[i];
+            urgent |= !before;
+        }
     }
     strlcpy(st.sel, doc["sel"] | "", sizeof(st.sel));
-    st.queue = doc["queue"] | 0;
-    st.paused = doc["paused"] | false;
-    TuneModel &tn = st.tune;
-    tn.nModel = tn.nEffort = 0;
-    tn.m = tn.e = 0;
-    JsonObjectConst tu = doc["tune"].as<JsonObjectConst>();
-    if (!tu.isNull()) {
-        for (const char *q : tu["model"].as<JsonArrayConst>()) {
-            if (tn.nModel >= MAX_TUNE) break;
-            copyText(tn.model[tn.nModel++], sizeof(tn.model[0]), q);
-        }
-        for (const char *q : tu["effort"].as<JsonArrayConst>()) {
-            if (tn.nEffort >= MAX_TUNE) break;
-            copyText(tn.effort[tn.nEffort++], sizeof(tn.effort[0]), q);
-        }
-        if (!tn.nModel || !tn.nEffort) {
-            tn.nModel = tn.nEffort = 0;
-        } else {
-            tn.m = (int8_t)clampInt(tu["m"] | 0, 0, tn.nModel - 1);
-            tn.e = (int8_t)clampInt(tu["e"] | 0, 0, tn.nEffort - 1);
-        }
-    }
-    bool editing = model.mode == Mode::Tune && model.tuneEdit;
-    if (!editing && (uint32_t)(millis() - model.tuneSentAt) > 1500) {
-        model.tuneM = tn.m;
-        model.tuneE = tn.e;
-    }
-    if (model.mode == Mode::Tune && !tn.nModel) model.mode = Mode::Status;
-    model.view = 0;
-    for (uint8_t i = 0; i < st.n; i++) if (!strcmp(st.s[i].id, st.sel)) model.view = i;
+    model.view = -1;
+    for (uint8_t i = 0; i < st.n; i++) if (!strcmp(st.s[i].id, st.sel)) model.view = (int8_t)i;
+    if (model.view < 0 && st.n) model.view = 0;
     if (strcmp(prevSel, st.sel) != 0) {   // another session: its transcript arrives as a new feed
         model.logScroll = 0;
         st.nLog = 0;
         st.logVer++;
+        model.switchedAt = now;
     }
-    if (model.pick >= st.n) model.pick = st.n ? st.n - 1 : 0;
+    if (urgent) wake();   // something needs you: full brightness, so it catches your eye
 }
 
 // ---- the transcript feed ----------------------------------------------------------------
@@ -233,37 +228,6 @@ void applyFeed(JsonDocument &doc) {
     st.nLog = 0;
     for (JsonObjectConst l : doc["full"].as<JsonArrayConst>()) appendLog(st, l);
     st.logVer++;
-}
-
-void showScreen(JsonDocument &doc) {
-    ScreenModel &sc = model.screen;
-    const char *tpl = doc["tpl"] | "select";
-    sc.tpl = !strcmp(tpl, "multi") ? Tpl::Multi : !strcmp(tpl, "prompt") ? Tpl::Prompt : Tpl::Select;
-    strlcpy(sc.id, doc["id"] | "", sizeof(sc.id));
-    sc.tone = toneOf(doc["tone"]);
-    copyText(sc.title, sizeof(sc.title), doc["title"] | "");
-    copyText(sc.project, sizeof(sc.project), doc["project"] | "");
-    copyText(sc.body, sizeof(sc.body), doc["body"] | "");
-    copyText(sc.q, sizeof(sc.q), doc["q"] | "");
-    sc.diff = doc["diff"] | false;
-    sc.nItems = 0;
-    for (const char *it : doc["items"].as<JsonArrayConst>()) {
-        if (sc.nItems >= MAX_ITEMS) break;
-        copyText(sc.items[sc.nItems], sizeof(sc.items[0]), it);
-        sc.picked[sc.nItems++] = false;
-    }
-    strlcpy(sc.esc, doc["esc"] | "", sizeof(sc.esc));
-    sc.shownAt = millis();
-    int timeout = doc["timeout"] | 0;
-    sc.expiresAt = timeout > 0 ? sc.shownAt + (uint32_t)timeout * 1000u : 0;
-    sc.cursor = 0;   // like Claude Code: the first option is highlighted
-    sc.top = 0;
-    sc.scroll = 0;
-    sc.maxScroll = 0;
-    sc.active = true;
-    model.sentUntil = 0;
-    model.mode = Mode::Screen;
-    wake();   // a request: full brightness, so it catches your eye
 }
 
 void applyWifiConfig() { strlcpy(model.ssid, stored.ssid, sizeof(model.ssid)); }
@@ -319,8 +283,8 @@ void unpair(bool fromHost) {
 
 void onKey(const KeyEvent &ev);
 
-// Where to go when an update ends or fails: back to a pending screen if any.
-Mode afterOta() { return model.screen.active ? Mode::Screen : Mode::Status; }
+// Where to go when an update ends or fails.
+Mode afterOta() { return Mode::Home; }
 
 void onMessage(char *json, size_t len, Src src) {
     JsonDocument doc;
@@ -336,7 +300,7 @@ void onMessage(char *json, size_t len, Src src) {
             host.greeted = true;
             copyText(model.host, sizeof(model.host), doc["host"] | "");
             linkNamePeer(model.host);   // a second computer that finds the keypad busy is told who has it
-            if (model.mode == Mode::Waiting || model.mode == Mode::Boot) model.mode = Mode::Status;
+            if (model.mode == Mode::Waiting || model.mode == Mode::Boot) model.mode = Mode::Home;
             markDirty();
         }
         sendHello(src);
@@ -377,17 +341,6 @@ void onMessage(char *json, size_t len, Src src) {
         applyStatus(doc);
     } else if (!strcmp(t, "feed")) {
         applyFeed(doc);
-    } else if (!strcmp(t, "screen")) {
-        const char *id = doc["id"] | "";
-        if (id[0] && !strcmp(id, lastAnswered)) {
-            if (cachedLen) linkSend(src, cachedPress, cachedLen);   // our answer was lost: repeat it
-        } else if (id[0] && !(model.screen.active && !strcmp(id, model.screen.id))) {
-            showScreen(doc);
-        }
-    } else if (!strcmp(t, "close")) {
-        const char *id = doc["id"] | "";
-        if (model.screen.active && !strcmp(id, model.screen.id)) model.screen.active = false;
-        if (!model.screen.active && model.mode == Mode::Screen) model.mode = Mode::Status;
     } else if (!strcmp(t, "toast")) {
         const char *lv = doc["level"] | "info";
         appToast(doc["text"] | "", !strcmp(lv, "info") ? Tone::Info : toneOf(lv), doc["ms"] | 2500);
@@ -420,162 +373,16 @@ void onMessage(char *json, size_t len, Src src) {
 
 // ---- keys ----------------------------------------------------------------------------------
 
-void answer(uint8_t key, const char *act, int idx, const char *label) {
-    ScreenModel &sc = model.screen;
-    JsonDocument d;
-    d["t"] = "press";
-    d["id"] = sc.id;
-    d["key"] = key;
-    d["act"] = act;
-    if (idx >= 0) d["idx"] = idx;
-    if (!strcmp(act, "submit")) {
-        JsonArray sel = d["sel"].to<JsonArray>();
-        for (uint8_t i = 0; i < sc.nItems; i++) if (sc.picked[i]) sel.add(i);
-    }
-    cachedLen = serializeJson(d, cachedPress, sizeof(cachedPress));
-    if (cachedLen >= sizeof(cachedPress)) cachedLen = 0;
-    strlcpy(lastAnswered, sc.id, sizeof(lastAnswered));
-    sendHost(d);
-    sc.active = false;   // locked: further presses do nothing until the host moves on
-    strlcpy(model.sent, label, sizeof(model.sent));
-    model.sentUntil = millis() + SENT_MS;
-    model.mode = Mode::Status;
-}
+int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-void sendSession(const char *sid) {
+void sendSid(const char *t, const char *sid) {
     JsonDocument d;
-    d["t"] = "session";
-    d["act"] = "select";
+    d["t"] = t;
     d["sid"] = sid;
     sendHost(d);
 }
 
-int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
-
-// ---- dialogs: cursor, Enter, Esc ----
-
-int lastRow(const ScreenModel &sc) { return sc.tpl == Tpl::Multi ? sc.nItems : sc.nItems - 1; }   // multi: + Submit
-
-// Up/down. Above the first option the text takes focus and scrolls (a long
-// command, or Claude's message on the prompt screen, can be read in full);
-// past its end the options take focus again. `scroll` counts lines from the
-// top; the prompt screen's transcript starts at its end, like the terminal.
-void screenMove(int d) {
-    ScreenModel &sc = model.screen;
-    if (sc.cursor < 0) {
-        int s = sc.scroll + d;
-        if (s > sc.maxScroll) sc.cursor = 0;
-        else sc.scroll = (int16_t)(s < 0 ? 0 : s);
-        return;
-    }
-    int c = sc.cursor + d;
-    if (c < 0) {
-        c = sc.maxScroll > 0 ? -1 : 0;
-        if (c < 0 && sc.tpl == Tpl::Prompt) sc.scroll = sc.maxScroll - 1;   // one line up from the end
-    }
-    sc.cursor = (int8_t)clampInt(c, -1, lastRow(sc));
-}
-
-void togglePick(ScreenModel &sc, int idx) {
-    if (idx >= 0 && idx < sc.nItems) sc.picked[idx] = !sc.picked[idx];
-}
-
-void submitMulti(uint8_t key) {
-    ScreenModel &sc = model.screen;
-    bool any = false;
-    for (uint8_t i = 0; i < sc.nItems; i++) any |= sc.picked[i];
-    if (any) answer(key, "submit", -1, "Submitted");
-    else appToast("Pick at least one", Tone::Warn, 1500);
-}
-
-void screenEnter(uint8_t key) {
-    ScreenModel &sc = model.screen;
-    if (sc.cursor < 0) {   // reading the body: Enter goes back to the options, never decides
-        sc.cursor = 0;
-        return;
-    }
-    if (sc.tpl == Tpl::Multi) {
-        if (sc.cursor >= sc.nItems) submitMulti(key);
-        else togglePick(sc, sc.cursor);
-        return;
-    }
-    if (sc.cursor < sc.nItems) answer(key, "pick", sc.cursor, sc.items[sc.cursor]);
-}
-
-void screenKey(uint8_t key) {
-    ScreenModel &sc = model.screen;
-    if (key == KEY_ENTER) {
-        screenEnter(key);
-    } else if (key == KEY_ESC) {
-        if (sc.esc[0]) answer(key, sc.esc, -1, !strcmp(sc.esc, "done") ? "Done" : "Back");
-    } else if (key == KEY_UP || key == KEY_DOWN) {
-        screenMove(key == KEY_UP ? -1 : 1);
-    }
-}
-
-// ---- the status screen and the session picker ----
-
-void openSessions() {
-    model.pick = model.view;
-    model.mode = Mode::Sessions;
-}
-
-void chooseSession(int row) {   // 0..n-1: that session; it stays shown until a request or a finished turn elsewhere needs you
-    StatusModel &st = model.status;
-    if (row < 0 || row >= st.n) return;
-    if (row != model.view) {
-        model.view = (int8_t)row;
-        st.nLog = 0;   // that transcript belonged to the previous session; the host sends the new one
-        st.logVer++;
-    }
-    sendSession(st.s[row].id);   // also when it is the one shown: hold it there
-    model.logScroll = 0;
-    model.mode = Mode::Status;
-}
-
-void openTune() {
-    const TuneModel &tn = model.status.tune;
-    model.tuneRow = 0;
-    model.tuneEdit = false;
-    model.tuneM = tn.m;
-    model.tuneE = tn.e;
-    model.mode = Mode::Tune;
-}
-
-void sendTune() {
-    JsonDocument d;
-    d["t"] = "tune";
-    d["sel"] = model.status.sel;
-    d["m"] = model.tuneM;
-    d["e"] = model.tuneE;
-    sendHost(d);
-    model.tuneSentAt = millis();
-}
-
-// The knob moves between the sliders; after a press (7) it changes the value of the one it is on; another
-// press saves it for the project's next session, Esc keeps the old value.
-void tuneKey(uint8_t key) {
-    const TuneModel &tn = model.status.tune;
-    if (key == KEY_UP || key == KEY_DOWN) {
-        int d = key == KEY_UP ? -1 : 1;
-        if (!model.tuneEdit) model.tuneRow = (int8_t)clampInt(model.tuneRow + d, 0, 1);
-        else if (model.tuneRow == 0) model.tuneM = (int8_t)clampInt(model.tuneM + d, 0, tn.nModel - 1);
-        else model.tuneE = (int8_t)clampInt(model.tuneE + d, 0, tn.nEffort - 1);
-    } else if (key == KEY_ENTER) {
-        if (model.tuneEdit) sendTune();
-        model.tuneEdit = !model.tuneEdit;
-    } else if (key == KEY_ESC) {
-        if (model.tuneEdit) {
-            model.tuneM = tn.m;
-            model.tuneE = tn.e;
-            model.tuneEdit = false;
-        } else {
-            model.mode = Mode::Status;
-        }
-    }
-}
-
-// A quick action for the host to carry out (pause, the "ask when finished" setting, brightness, alert).
+// A quick action for the host to carry out (brightness, the finished alert).
 void sendAct(const char *name) {
     JsonDocument d;
     d["t"] = "act";
@@ -583,55 +390,117 @@ void sendAct(const char *name) {
     sendHost(d);
 }
 
-void statusKey(uint8_t key) {
-    if (key == KEY_SESSIONS) {
-        openSessions();
-    } else if (key == KEY_PAUSE) {
-        sendAct("pause");
-    } else if (key == KEY_NEXT) {
-        if (model.status.n > 1) chooseSession((model.view + 1) % model.status.n);
-    } else if (key == KEY_ASK) {
-        sendAct("ask");
+const SessionInfo *shown() {
+    const StatusModel &st = model.status;
+    return model.view >= 0 && model.view < st.n ? &st.s[model.view] : nullptr;
+}
+
+const char *label(const SessionInfo &x) { return x.project[0] ? x.project : x.name[0] ? x.name : x.id; }
+
+void note(const char *fmt, const char *what) {
+    snprintf(model.sent, sizeof(model.sent), fmt, what);
+    model.sentUntil = millis() + SENT_MS;
+}
+
+// Shows session i (index into status.s) at once; the host follows and sends its transcript.
+void show(int i) {
+    StatusModel &st = model.status;
+    if (i < 0 || i >= st.n) return;
+    if (i != model.view) {
+        model.view = (int8_t)i;
+        strlcpy(st.sel, st.s[i].id, sizeof(st.sel));
+        st.nLog = 0;   // that transcript belonged to the previous session; the host sends the new one
+        st.logVer++;
+        model.logScroll = 0;
+        model.switchedAt = millis();
+    }
+    sendSid("session", st.s[i].id);   // also when it is the one shown: hold it there
+}
+
+void bringToFront() {
+    if (const SessionInfo *x = shown()) {
+        sendSid("focus", x->id);
+        note("Switching to %s", label(*x));
+    }
+}
+
+// The session on key `slot` (0-7), or -1.
+int bySlot(int slot) {
+    for (uint8_t i = 0; i < model.status.n; i++) if (model.status.s[i].slot == slot) return i;
+    return -1;
+}
+
+// The knob walks the sessions in key order.
+void step(int d) {
+    const StatusModel &st = model.status;
+    if (!st.n) return;
+    int cur = shown() ? shown()->slot : -1;
+    for (int k = 1; k <= MAX_SESSIONS; k++) {
+        int slot = ((cur < 0 ? (d > 0 ? -1 : 0) : cur) + d * k + 2 * MAX_SESSIONS) % MAX_SESSIONS;
+        int i = bySlot(slot);
+        if (i >= 0) {
+            show(i);
+            return;
+        }
+    }
+}
+
+void homeKey(uint8_t key) {
+    if (key == KEY_UP || key == KEY_DOWN) {
+        step(key == KEY_UP ? -1 : 1);
+    } else if (key >= 1 && key <= 8) {
+        int i = bySlot(key - 1);
+        if (i < 0) return;
+        if (i == model.view) bringToFront();   // the same key again: go to its terminal
+        else show(i);
+    }
+}
+
+void detailKey(uint8_t key) {
+    if (key == KEY_UP || key == KEY_DOWN) {
+        model.logScroll = (int16_t)clampInt(model.logScroll + (key == KEY_UP ? 1 : -1), 0, model.logMax);
+    } else if (key == KEY_ESC) {
+        if (model.logScroll) model.logScroll = 0;   // back to the newest line, then home
+        else model.mode = Mode::Home, model.card = false;
+    } else if (key == KEY_ENTER) {
+        bringToFront();
     } else if (key == KEY_BRIGHT) {
         sendAct("bright");
     } else if (key == KEY_ALERT) {
         sendAct("alert");
-    } else if (key == KEY_ENTER && model.status.tune.nModel) {
-        openTune();
-    } else if (key == KEY_UP || key == KEY_DOWN) {
-        model.logScroll = (int16_t)clampInt(model.logScroll + (key == KEY_UP ? 1 : -1), 0, model.logMax);
-    } else if (key == KEY_ESC) {   // back to live: the newest line
-        model.logScroll = 0;
     }
-}
-
-void sessionsKey(uint8_t key) {
-    if (key == KEY_SESSIONS || key == KEY_ESC) model.mode = Mode::Status;
-    else if (key == KEY_UP || key == KEY_DOWN) model.pick = (int8_t)clampInt(model.pick + (key == KEY_UP ? -1 : 1), 0, model.status.n ? model.status.n - 1 : 0);
-    else if (key == KEY_ENTER) chooseSession(model.pick);
 }
 
 void onKey(const KeyEvent &ev) {
-    if (ev.action != KeyAction::Press || !ev.clean) return;   // one key at a time (the matrix has no diodes)
-    if (wakeOnly()) return;   // the first press on a dim screen only wakes it
-    uint8_t key = ev.key == KEY_ENC ? KEY_ENTER : ev.key;   // pressing the knob is Enter
-    if (model.mode == Mode::Screen && model.screen.active) {
-        // Safety: never a press that began before the screen appeared.
-        if ((int32_t)(ev.pressedAt - (model.screen.shownAt + STALE_PRESS_MS)) < 0) return;   // wrap-safe
-        screenKey(key);
-    } else if (model.mode == Mode::Status) {
-        statusKey(key);
-    } else if (model.mode == Mode::Sessions) {
-        sessionsKey(key);
-    } else if (model.mode == Mode::Tune) {
-        tuneKey(key);
+    if (!ev.clean) return;   // one key at a time (the matrix has no diodes)
+    if (ev.key == KEY_ENC) {   // the knob: a press brings to front, a hold opens the transcript
+        if (ev.action != KeyAction::Release) return;
+        if (wakeOnly()) return;
+        bool hold = ev.at - ev.pressedAt >= LONG_PRESS_MS;
+        if (model.mode == Mode::Home && hold && !model.card) {
+            model.card = true;   // icon -> card
+        } else if (model.mode == Mode::Home && hold) {
+            if (shown()) {   // card -> transcript
+                model.logScroll = 0;
+                model.mode = Mode::Detail;
+            } else {
+                model.card = false;
+            }
+        } else if (model.mode == Mode::Detail && hold) {
+            model.mode = Mode::Home;   // transcript -> icon
+            model.card = false;
+        } else if (model.mode == Mode::Home || model.mode == Mode::Detail) {
+            bringToFront();
+        }
+        return;
     }
+    if (ev.action != KeyAction::Press) return;
+    if (wakeOnly()) return;   // the first press on a dim screen only wakes it
+    if (model.mode == Mode::Home) homeKey(ev.key);
+    else if (model.mode == Mode::Detail) detailKey(ev.key);
 }
 
-// The knob moves the cursor and scrolls, one step per detent; turned fast, text scrolls faster
-// (a long diff or transcript). A cursor in a list of options never jumps: every detent is one row.
-bool scrolling() { return model.mode == Mode::Status || (model.mode == Mode::Screen && model.screen.active && model.screen.cursor < 0); }
-
+// The knob switches sessions one per detent; in the transcript it scrolls, faster when turned fast.
 void onEncoder(int32_t steps) {
     if (wakeOnly()) return;
     static uint32_t lastTurn = 0;
@@ -639,14 +508,12 @@ void onEncoder(int32_t steps) {
     uint32_t gap = now - lastTurn;
     lastTurn = now;
     int32_t n = steps < 0 ? -steps : steps;
-    int32_t total = n * (gap < KNOB_FAST_MS ? 4 : gap < KNOB_QUICK_MS ? 2 : 1);   // speed up only while scrolling text
     uint8_t key = steps < 0 ? KEY_UP : KEY_DOWN;
-    for (int32_t i = 0; i < total; i++) {
-        if (i >= n && !scrolling()) break;
-        if (model.mode == Mode::Screen && model.screen.active) screenKey(key);
-        else if (model.mode == Mode::Status) statusKey(key);
-        else if (model.mode == Mode::Sessions) sessionsKey(key);
-        else if (model.mode == Mode::Tune) tuneKey(key);
+    if (model.mode == Mode::Detail) {
+        int32_t total = n * (gap < KNOB_FAST_MS ? 4 : gap < KNOB_QUICK_MS ? 2 : 1);
+        for (int32_t i = 0; i < total; i++) detailKey(key);
+    } else if (model.mode == Mode::Home) {
+        for (int32_t i = 0; i < n; i++) homeKey(key);
     }
 }
 
@@ -662,23 +529,17 @@ void tick() {
     model.wifiHost = host.greeted;
     bool connected = host.greeted;
 
-    if (model.mode == Mode::Boot && now - bootAt > 1200) model.mode = connected ? Mode::Status : Mode::Waiting;
-    if (!connected && (model.mode == Mode::Status || model.mode == Mode::Sessions || model.mode == Mode::Tune || model.mode == Mode::Screen ||
-                       model.mode == Mode::Ota)) {
+    if (model.mode == Mode::Boot && now - bootAt > 1200) model.mode = connected ? Mode::Home : Mode::Waiting;
+    if (!connected && (model.mode == Mode::Home || model.mode == Mode::Detail || model.mode == Mode::Ota)) {
         model.mode = Mode::Waiting;   // includes an update whose host went away
-        model.screen.active = false;
         otaAbort();
     }
     if (model.mode == Mode::Ota && !otaRunning()) model.mode = connected ? afterOta() : Mode::Waiting;
-    if (model.mode == Mode::Screen && model.screen.expiresAt && (int32_t)(now - model.screen.expiresAt) > 0) {
-        model.screen.active = false;
-        model.mode = Mode::Status;
-    }
-    if (model.mode == Mode::Screen && !model.screen.active) model.mode = Mode::Status;
+    if (model.mode == Mode::Detail && !shown()) model.mode = Mode::Home;
 
-    // Idle on battery: dim the backlight (never with a request on screen or an update, and never
-    // when running from a wire). A key press or a request lights it up again.
-    bool canDim = model.mode == Mode::Status || model.mode == Mode::Sessions || model.mode == Mode::Tune || model.mode == Mode::Waiting;
+    // Idle on battery: dim the backlight (never during an update, and never when running from a
+    // wire). A key press or something needing you lights it up again.
+    bool canDim = model.mode == Mode::Home || model.mode == Mode::Detail || model.mode == Mode::Waiting;
     bool dim = canDim && !model.usbPower && now - model.lastActivity > DIM_AFTER_MS;
     if (dim != model.dimmed) {
         model.dimmed = dim;

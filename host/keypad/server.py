@@ -12,7 +12,6 @@ from typing import Any
 from . import config, firmware, proto
 from .core.agent import Agent
 from .core.ctx import Ctx
-from .hook import GRACE
 
 
 class Fail(Exception):
@@ -28,9 +27,9 @@ class Server:
         r = self._route
         r("POST", "/hook", self.hook)
         r("GET", "/status", self.status)
-        r("POST", "/pause", self.pause)
         r("POST", "/quit", self.do_quit)
         r("POST", "/session", self.session)
+        r("POST", "/focus", self.focus)
         r("GET", "/config", lambda b, **_: self.a.config().to_dict())
         r("PUT", "/config", self.put_config)
         r("PATCH", "/devices/(?P<id>[^/]+)", self.patch_device)
@@ -63,10 +62,7 @@ class Server:
     # ---- Claude Code shims ----
 
     def hook(self, b: dict, gone: Callable[[], bool], **_) -> dict:
-        ctx = Ctx(cancelled=gone)  # the hook shim hung up: Claude Code moved on
-        wait = b.get("wait")
-        if isinstance(wait, int | float) and wait > GRACE:  # the shim's own deadline, less its grace
-            ctx = ctx.with_timeout(wait - GRACE)
+        ctx = Ctx(cancelled=gone)
         payload = b.get("payload") if isinstance(b.get("payload"), dict) else {}
         return self.a.hook(ctx, str(b.get("event", "")), payload)
 
@@ -81,8 +77,11 @@ class Server:
         threading.Timer(0.1, self.quit).start()
         return ok()
 
-    def pause(self, b: dict, **_) -> dict:
-        self.a.set_paused(bool(b.get("paused")))
+    def focus(self, b: dict, **_) -> dict:
+        """Brings a session's terminal to the front (the tray's menu)."""
+        if self.a.sessions.find(str(b.get("id", ""))) is None:
+            raise Fail("no such session")
+        self.a.bring_to_front(str(b.get("id", "")))
         return ok()
 
     def session(self, b: dict, **_) -> dict:

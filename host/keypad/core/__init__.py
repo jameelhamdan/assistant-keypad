@@ -1,1 +1,1 @@
-"""The agent's brain: Claude Code sessions, hook decisions, keypad dialogs."""
+"""The agent's brain: Claude Code sessions, their transcripts, and what the keypad shows."""

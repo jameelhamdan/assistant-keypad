@@ -8,6 +8,7 @@
 // when that header is available.
 #include <U8g2lib.h>
 #include <Arduino_GFX_Library.h>
+#include <math.h>
 #include <string.h>
 
 #include "config.h"
@@ -29,12 +30,13 @@ constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 struct Theme {
-    uint16_t bg, text, dim, faint, claude, permission, success, error, warning, info, selBg;
+    uint16_t bg, text, dim, faint, claude, permission, success, error, warning, info, selBg, purple, teal;
 };
 constexpr Theme DARK = {
     rgb(18, 18, 18),    rgb(255, 255, 255), rgb(153, 153, 153), rgb(68, 68, 68),
     rgb(215, 119, 87),  rgb(177, 185, 249), rgb(78, 186, 101),  rgb(255, 107, 128),
-    rgb(255, 193, 7),   rgb(122, 180, 232), rgb(40, 40, 40),
+    rgb(255, 193, 7),   rgb(122, 180, 232), rgb(40, 40, 40),    rgb(190, 140, 255),
+    rgb(70, 200, 185),
 };
 const Theme *T = &DARK;
 
@@ -49,15 +51,24 @@ uint16_t tone(Tone t) {
     }
 }
 
+// ---- states ----
 // The session states are the words the host sends (host/keypad/core/sessions.py PHASES;
-// host/tests/test_states.py checks that this file uses no other).
-bool busy(const char *s) { return !strcmp(s, "working") || !strcmp(s, "continuing"); }
-bool waiting(const char *s) { return !strcmp(s, "asking"); }   // a request is on screen or queued
+// host/tests/test_states.py checks that this section uses no other).
+const char *const PHASE_WORDS[] = {"idle", "thinking", "tool", "agent", "swarm", "background", "attention", "done", "error"};
+// ---- end states ----
 
-uint16_t stateColor(const char *s) {
-    if (busy(s)) return T->claude;
-    if (waiting(s) || !strcmp(s, "stopped")) return T->permission;
-    return T->success;
+// Each state has its own color and its own shape (so it reads without the color, too).
+uint16_t phaseColor(Phase p) {
+    switch (p) {
+        case Phase::Thinking: case Phase::Tool: return T->claude;
+        case Phase::Agent: return T->info;
+        case Phase::Swarm: return T->purple;
+        case Phase::Background: return T->teal;
+        case Phase::Attention: return T->warning;
+        case Phase::Done: return T->success;
+        case Phase::Error: return T->error;
+        default: return T->dim;
+    }
 }
 
 // ---- terminal grid ---------------------------------------------------------------------------
@@ -351,13 +362,6 @@ void gElbowS(int16_t x, int16_t y, uint16_t c) {
     cv->drawFastHLine(x + 2, y + 6, 4, c);
 }
 
-// Session states in a word, for the picker.
-const char *stateWord(const char *s) {
-    if (busy(s)) return "working";
-    if (waiting(s) || !strcmp(s, "stopped")) return "needs you";
-    return "idle";
-}
-
 // ---- the transcript, wrapped once per change ----------------------------------------
 // Rows of the wrapped transcript; flags: 1 bold, 2 code and 4 dim at the row's
 // start (the style markers carry over line breaks), 8 the entry's first row.
@@ -448,387 +452,275 @@ int drawTranscript(const StatusModel &st, int16_t top, int16_t bottom, int skip)
     return total;
 }
 
-// Claude Code's welcome box, for a session with nothing in its transcript yet.
-void drawWelcome(const SessionInfo &s, int16_t y) {
-    box(X0, y, 320 - 2 * X0, 44, T->claude);
-    gStar(X0 + 8, y + 5, T->claude, 4);
-    text(MONO, X0 + 8 + 2 * MONO.cw, y + 5, "Welcome to Claude Code!", T->text, true);
-    char cwd[64];
-    snprintf(cwd, sizeof(cwd), "cwd: %s", s.project);
-    fit(SMALL, X0 + 8 + 2 * MONO.cw, y + 25, 44, cwd, T->dim);
+// ---- the Claude spark, animated by state ------------------------------------------------------
+constexpr float TAU = 6.2831853f;
+
+// Claude's starburst: 12 tapered rays, long and short in turn. `pulse` (0..1) makes the rays breathe
+// one after another, like the terminal spinner.
+void spark(float cx, float cy, float r, float rot, uint16_t c, float pulse = 0, float t = 0) {
+    for (int i = 0; i < 12; i++) {
+        float a = rot + i * TAU / 12;
+        float len = r * (i & 1 ? 0.6f : 1.0f) * (1 + pulse * 0.18f * sinf(t * 5 - i * 0.9f));
+        float hw = r * 0.12f;
+        float ca = cosf(a), sa = sinf(a);
+        cv->fillTriangle((int16_t)(cx - sa * hw), (int16_t)(cy + ca * hw), (int16_t)(cx + sa * hw),
+                         (int16_t)(cy - ca * hw), (int16_t)(cx + ca * len), (int16_t)(cy + sa * len), c);
+    }
+    cv->fillCircle((int16_t)cx, (int16_t)cy, (int16_t)(r * 0.2f) + 1, c);
 }
 
-// Header: ✻ session title · project ........ 2/3  usb  battery
-const SessionInfo *drawHeader(const Model &m) {
+// A round badge at (x, y) with a mark inside: '!' needs you, 'v' finished, 'x' failed.
+void badge(int16_t x, int16_t y, int16_t r, uint16_t c, char mark) {
+    cv->fillCircle(x, y, r, c);
+    cv->drawCircle(x, y, r + 1, T->bg);
+    uint16_t k = T->bg;
+    if (mark == '!') {
+        cv->fillRect(x - 1, y - r + 4, 3, r + 1, k);
+        cv->fillRect(x - 1, y + r - 6, 3, 3, k);
+    } else if (mark == 'v') {
+        for (int d = 0; d < 2; d++) {
+            cv->drawLine(x - r / 2, y + d, x - 1, y + r / 2 + d - 1, k);
+            cv->drawLine(x - 1, y + r / 2 + d - 1, x + r / 2 + 1, y - r / 2 + d, k);
+        }
+    } else if (mark == 'x') {
+        for (int d = -1; d <= 1; d++) {
+            cv->drawLine(x - r / 2 + d, y - r / 2, x + r / 2 + d, y + r / 2, k);
+            cv->drawLine(x + r / 2 + d, y - r / 2, x - r / 2 + d, y + r / 2, k);
+        }
+    }
+}
+
+// The big icon of the shown session.
+//   idle        grey, still, slowly breathing        thinking   orange, turning, rays pulsing
+//   tool        orange, faster, three dots circling  agent      blue, one subagent orbiting
+//   swarm       purple, one dot per subagent         background teal, small, a ring spreading out
+//   attention   amber, blinking, "!" badge           done       green, "✓" badge, gentle pulse
+//   error       red, still, "x" badge
+void stateIcon(const SessionInfo &x, int16_t cx, int16_t cy, float r = 30) {
+    float t = millis() / 1000.0f;
+    uint16_t c = phaseColor(x.phase);
+    int16_t bo = (int16_t)(r * 0.8f), br = (int16_t)(r / 3);   // badge offset and radius
+    switch (x.phase) {
+        case Phase::Idle:
+            spark(cx, cy, r * (0.96f + 0.04f * sinf(t * 1.6f)), 0.13f, c);
+            break;
+        case Phase::Thinking:
+            spark(cx, cy, r, t * 0.9f, c, 1, t);
+            break;
+        case Phase::Tool:
+            spark(cx, cy, r * 0.87f, t * 1.8f, c, 0.6f, t);
+            for (int i = 0; i < 3; i++) {
+                float a = -t * 3 + i * TAU / 3;
+                cv->fillCircle(cx + (int16_t)(cosf(a) * r * 1.2f), cy + (int16_t)(sinf(a) * r * 1.2f), (int16_t)(r / 10) + 1, c);
+            }
+            break;
+        case Phase::Agent:
+        case Phase::Swarm: {
+            int n = x.phase == Phase::Agent ? 1 : x.sub > 6 ? 6 : x.sub < 2 ? 2 : x.sub;
+            spark(cx, cy, r * 0.8f, t * 0.7f, c, 0.6f, t);
+            for (int i = 0; i < n; i++) {
+                float a = t * 2.2f + i * TAU / n;
+                spark(cx + cosf(a) * r * 1.15f, cy + sinf(a) * r * 0.92f, r / 5, -t * 3, c);
+            }
+            break;
+        }
+        case Phase::Background: {
+            float k = fmodf(t, 1.8f) / 1.8f;   // 0..1, a ring spreading out
+            cv->drawCircle(cx, cy, (int16_t)(r * (0.6f + k * 0.8f)), k < 0.6f ? c : T->faint);
+            spark(cx, cy, r * 0.66f, t * 0.35f, c);
+            break;
+        }
+        case Phase::Attention: {
+            bool on = ((millis() / 450) & 1) == 0;
+            spark(cx, cy, on ? r : r * 0.86f, 0.13f, on ? c : T->dim);
+            badge(cx + bo, cy - bo, br, T->warning, '!');
+            break;
+        }
+        case Phase::Done:
+            spark(cx, cy, r * (1 + 0.05f * sinf(t * 3)), 0.13f, c);
+            badge(cx + bo, cy + bo, br, T->success, 'v');
+            break;
+        case Phase::Error:
+            spark(cx, cy, r, 0.13f, c);
+            badge(cx + bo, cy + bo, br, T->error, 'x');
+            break;
+    }
+}
+
+// The small icon of a session in the strip.
+void miniIcon(const SessionInfo &x, int16_t cx, int16_t cy) {
+    float t = millis() / 1000.0f;
+    uint16_t c = phaseColor(x.phase);
+    bool busy = x.phase == Phase::Thinking || x.phase == Phase::Tool || x.phase == Phase::Agent || x.phase == Phase::Swarm;
+    if (x.phase == Phase::Attention && ((millis() / 450) & 1)) c = T->faint;
+    spark(cx, cy, x.phase == Phase::Done ? 6 + sinf(t * 3) * 0.6f : 6, busy ? t * 1.2f : 0.13f, c);
+    if (x.phase == Phase::Swarm || x.phase == Phase::Agent) cv->fillCircle(cx + 7, cy - 6, 2, c);
+    if (x.phase == Phase::Background) cv->drawCircle(cx, cy, 9, T->faint);
+    if (x.phase == Phase::Done) cv->fillCircle(cx + 7, cy + 6, 2, c);
+    if (x.phase == Phase::Error) cv->drawLine(cx + 5, cy + 4, cx + 9, cy + 8, c);
+}
+
+// What the session is doing, in a word or two.
+void phaseText(const SessionInfo &x, char *out, size_t n) {
+    switch (x.phase) {
+        case Phase::Idle: snprintf(out, n, "Idle"); break;
+        case Phase::Thinking: snprintf(out, n, "Thinking"); break;
+        case Phase::Tool: snprintf(out, n, "%s", x.title[0] ? x.title : "Working"); break;
+        case Phase::Agent: snprintf(out, n, "1 agent working"); break;
+        case Phase::Swarm: snprintf(out, n, "%u agents working", x.sub); break;
+        case Phase::Background: snprintf(out, n, x.bg > 1 ? "%u jobs in background" : "Background job", x.bg); break;
+        case Phase::Attention: snprintf(out, n, "%s", x.title[0] ? x.title : "Needs you"); break;
+        case Phase::Done: snprintf(out, n, "Finished"); break;
+        case Phase::Error: snprintf(out, n, "Error"); break;
+    }
+}
+
+bool busyPhase(Phase p) { return p == Phase::Thinking || p == Phase::Tool || p == Phase::Agent || p == Phase::Swarm; }
+
+// The strip along the top: every session on its key, the shown one underlined.
+void drawStrip(const Model &m) {
     const StatusModel &st = m.status;
+    uint32_t now = millis();
+    for (int slot = 0; slot < MAX_SESSIONS; slot++) {
+        int16_t x = X0 + slot * 30;
+        const SessionInfo *s = nullptr;
+        int idx = -1;
+        for (uint8_t i = 0; i < st.n; i++) if (st.s[i].slot == slot) { s = &st.s[i]; idx = i; }
+        char num[2] = {(char)('1' + slot), 0};
+        text(SMALL, x, 6, num, idx == m.view && s ? T->text : T->faint);
+        if (!s) {
+            cv->fillCircle(x + 17, 11, 1, T->faint);
+            continue;
+        }
+        if (now - s->activeAt < 1500 && idx != m.view) cv->drawCircle(x + 17, 11, 10, T->faint);   // just did something
+        miniIcon(*s, x + 17, 11);
+        if (idx == m.view) cv->fillRect(x + 1, 23, 27, 2, phaseColor(s->phase));
+    }
+    indicators(m, 3);
+    rule(26, T->faint);
+}
+
+void drawHome(Model &m) {
+    const StatusModel &st = m.status;
+    drawStrip(m);
+    const SessionInfo *s = m.view >= 0 && m.view < st.n ? &st.s[m.view] : nullptr;
+    if (!s) {
+        spark(58, 88, 28, 0.13f, T->faint);
+        text(MONO, 118, 64, "No Claude Code", T->text, true);
+        text(MONO, 118, 82, "sessions", T->text, true);
+        text(SMALL, 118, 106, "start claude in a project", T->dim);
+        hintLine(m, nullptr);
+        return;
+    }
+    uint32_t now = millis();
+    uint16_t c = phaseColor(s->phase);
+    if (now - m.switchedAt < FLASH_MS && ((now - m.switchedAt) / 120) % 2 == 0)   // just came to the front
+        cv->drawRoundRect(1, 29, 318, 120, 8, c);
+    stateIcon(*s, 58, 88);
+
+    const int16_t tx = 118;
+    const int cells = (320 - X0 - tx) / MONO.cw, small = (320 - X0 - tx) / SMALL.cw;
+    fit(MONO, tx, 32, cells, s->name[0] ? s->name : s->project[0] ? s->project : s->id, T->text, true);
+    char line[96];
+    const char *mode = modeLabel(s->mode);
+    snprintf(line, sizeof(line), "%s%s%s", s->name[0] ? s->project : "", s->name[0] && mode ? "  " : "", mode ? mode : "");
+    if (line[0]) fit(SMALL, tx, 51, small, line, T->dim);
+    phaseText(*s, line, sizeof(line));
+    fit(MONO, tx, 66, cells, line, c, true);
+    if (s->detail[0]) wrap(SMALL, tx, 86, small, 3, s->detail, T->text);
+
+    char el[16];
+    if (busyPhase(s->phase)) {
+        fmtElapsed(el, sizeof(el), now - s->startedAt);
+        snprintf(line, sizeof(line), "for %s", el);
+    } else if (s->phase == Phase::Attention) {
+        fmtElapsed(el, sizeof(el), now - s->activeAt);
+        snprintf(line, sizeof(line), "waiting %s", el);
+    } else if (s->phase == Phase::Done || s->phase == Phase::Error) {
+        fmtElapsed(el, sizeof(el), now - s->activeAt);
+        snprintf(line, sizeof(line), "%s ago", el);
+    } else {
+        line[0] = '\0';
+    }
+    if (s->bg && s->phase != Phase::Background) {
+        size_t k = strlen(line);
+        snprintf(line + k, sizeof(line) - k, "%s%u in background", k ? "  " : "", s->bg);
+    }
+    if (line[0]) fit(SMALL, tx, 132, small, line, T->dim);
+    hintLine(m, "1-8 or knob: switch  press: go to tab  hold: log");   // card face
+}
+
+// The default face: the shown session's icon fills the screen; a line of dots (one per key) along the top
+// says how the others are doing, and one line at the bottom names it.
+void drawIconFace(Model &m) {
+    const StatusModel &st = m.status;
+    const SessionInfo *s = m.view >= 0 && m.view < st.n ? &st.s[m.view] : nullptr;
+    if (!s) {
+        spark(160, 78, 48, 0.13f, T->faint);
+        drawLine(SMALL, 0, 150, 320, "no Claude Code sessions", 23, T->dim, 'C');
+        return;
+    }
+    uint32_t now = millis();
+    uint16_t c = phaseColor(s->phase);
+    if (now - m.switchedAt < FLASH_MS && ((now - m.switchedAt) / 120) % 2 == 0)   // just came to the front
+        cv->drawRoundRect(1, 1, 318, 168, 10, c);
+    stateIcon(*s, 160, 76, 52);
+    for (uint8_t i = 0; i < st.n; i++) {   // the other sessions, on their keys
+        const SessionInfo &o = st.s[i];
+        int16_t x = 8 + o.slot * 10, y = 8;
+        bool blink = o.phase == Phase::Attention && ((now / 450) & 1);
+        if ((int8_t)i == m.view) cv->drawCircle(x, y, 4, phaseColor(o.phase));
+        else if (o.phase != Phase::Idle) cv->fillCircle(x, y, 3, blink ? T->faint : phaseColor(o.phase));
+        else cv->fillCircle(x, y, 1, T->dim);
+    }
+    if (noteActive(m)) {
+        hintLine(m, nullptr);
+        return;
+    }
+    char line[96], what[48];
+    phaseText(*s, what, sizeof(what));
+    snprintf(line, sizeof(line), "%d  %s  %s", s->slot + 1, s->project[0] ? s->project : s->name[0] ? s->name : s->id, what);
+    int16_t w = utf8Length(line) * SMALL.cw;
+    if (w > 312) w = 312;
+    fit(SMALL, (320 - w) / 2, 154, 52, line, c);
+}
+
+// Transcript screen: the shown session's conversation, the way the terminal shows it.
+void drawDetail(Model &m) {
+    const StatusModel &st = m.status;
+    const SessionInfo *s = m.view >= 0 && m.view < st.n ? &st.s[m.view] : nullptr;
     int16_t right = indicators(m, 3);
-    const SessionInfo *s = st.n ? &st.s[m.view < st.n ? m.view : 0] : nullptr;
-    gStar(X0, 3, T->claude, 4);
-    char sess[16] = "";
-    if (st.n > 1) snprintf(sess, sizeof(sess), "%d/%d", m.view + 1, st.n);
-    int16_t sessW = strlen(sess) * SMALL.cw;
-    if (sess[0]) text(SMALL, right - sessW, 6, sess, T->dim);
-    int cells = (right - sessW - 8 - (X0 + 2 * MONO.cw)) / MONO.cw;
-    const char *head = s ? (s->name[0] ? s->name : s->project[0] ? s->project : s->id) : (m.host[0] ? m.host : m.name);
-    int16_t end = fit(MONO, X0 + 2 * MONO.cw, 3, cells, head, T->text, true);
-    if (s && s->name[0] && s->project[0]) {   // the project, dim, after the title
-        int rest = (right - sessW - 8 - end) / SMALL.cw - 1;
-        if (rest > 4) fit(SMALL, end + SMALL.cw, 6, rest, s->project, T->dim);
+    if (s) {
+        miniIcon(*s, X0 + 7, 11);
+        int cells = (right - 8 - (X0 + 20)) / MONO.cw;
+        fit(MONO, X0 + 20, 3, cells, s->name[0] ? s->name : s->project[0] ? s->project : s->id, T->text, true);
     }
     rule(22, T->faint);
-    return s;
-}
-
-void drawStatus(Model &m) {
-    const StatusModel &st = m.status;
-    const SessionInfo *s = drawHeader(m);
-    int16_t y = 30;
-    bool working = s && busy(s->state);
-    bool asking = s && waiting(s->state);
-    int16_t statusY = 136;   // ✻ Working… / waiting on the PC / paused, just above the hints
-    bool statusLine = working || asking || st.queue || st.paused;
+    int16_t bottom = 154;
     m.logMax = 0;
-    if (!s) {
-        gDot(X0, y, T->dim);
-        text(MONO, X0 + 2 * MONO.cw, y, "No Claude Code sessions", T->text);
-        gElbow(X0 + 2 * MONO.cw, y + 18, T->dim);
-        text(MONO, X0 + 4 * MONO.cw, y + 18, "start claude in a project", T->dim);
-    } else if (st.nLog) {
-        int16_t bottom = statusLine ? statusY - 2 : 154;
+    if (!st.nLog) {
+        text(SMALL, X0, 30, "Nothing in the transcript yet", T->dim);
+    } else {
         int rows = (bottom - 26) / SMALL.line;
-        // Scrolled back, new lines must not move what you are reading (like a terminal)
         static int lastTotal = -1;
         static char lastSel[sizeof(st.sel)] = "";
         int total = transcriptRows(st);
         if (m.logScroll > 0 && lastTotal >= 0 && total > lastTotal && !strcmp(lastSel, st.sel))
-            m.logScroll += total - lastTotal;
+            m.logScroll += total - lastTotal;   // scrolled back, new lines must not move what you are reading
         lastTotal = total;
         strlcpy(lastSel, st.sel, sizeof(lastSel));
-        // scrolled back, the "newer below" marker takes a row: the limit counts it, so the first line is reachable
         m.logMax = (int16_t)(total > rows ? total - (rows - 1) : 0);
         if (m.logScroll > m.logMax) m.logScroll = m.logMax;
         if (m.logScroll > 0) bottom -= SMALL.line;
         drawTranscript(st, 26, bottom, m.logScroll);
-        if (m.logScroll > 0) {   // ▼ 5 newer lines
+        if (m.logScroll > 0) {
             char more[48];
             snprintf(more, sizeof(more), "%d newer  (5: jump to latest)", m.logScroll);
             gTri(X0, bottom + 4, false, T->dim);
             text(SMALL, X0 + 2 * SMALL.cw, bottom + 1, more, T->dim);
         }
-    } else {
-        drawWelcome(*s, 28);
     }
-    if (working) {   // ✻ Working… (1m 12s)
-        char el[16], line[64];
-        fmtElapsed(el, sizeof(el), millis() - s->startedAt);
-        const char *verb = !strcmp(s->state, "continuing") ? "Continuing" : "Working";
-        snprintf(line, sizeof(line), "%s... (%s)", verb, el);
-        gStar(X0, statusY, T->claude, (millis() / 120) & 7);
-        text(MONO, X0 + 2 * MONO.cw, statusY, line, T->claude);
-    } else if (asking) {   // waiting for an answer on the computer
-        gDot(X0, statusY, T->permission);
-        fit(MONO, X0 + 2 * MONO.cw, statusY, COLS - 2, s->detail[0] ? s->detail : s->title, T->permission);
-    } else if (st.paused) {
-        gDot(X0, statusY, T->warning);
-        text(MONO, X0 + 2 * MONO.cw, statusY, "Paused: answers stay on the PC", T->warning);
-    } else if (s && st.queue) {
-        char q[32];
-        snprintf(q, sizeof(q), "%u waiting for you", st.queue);
-        gDot(X0, statusY, T->permission);
-        text(MONO, X0 + 2 * MONO.cw, statusY, q, T->permission);
-    }
-
-    // bottom line: key hints on the left, the permission mode on the right ("⏵⏵ accept edits on")
-    if (noteActive(m)) {
-        hintLine(m, nullptr);
-        return;
-    }
-    const char *mode = s ? modeLabel(s->mode) : nullptr;
-    int16_t hy = 170 - SMALL.line - 2;
-    int16_t modeX = 320 - X0;
-    if (mode) {
-        uint16_t c = modeColor(s->mode);
-        modeX -= utf8Length(mode) * SMALL.cw;
-        text(SMALL, modeX, hy, mode, c);
-        modeX -= 13;
-        gPlay(modeX, hy + 2, c);
-        gPlay(modeX + 5, hy + 2, c);
-        modeX -= 6;
-    }
-    char hint[96] = "";
-    if ((millis() / 3500) & 1) {   // two pages of keys, turned every few seconds
-        snprintf(hint, sizeof(hint), "%s%s%s", st.n > 1 ? "6 sessions  " : "", st.tune.nModel ? "7 model  " : "",
-                 st.nLog ? "knob scroll" : "");
-    } else {
-        snprintf(hint, sizeof(hint), "1 pause  2 next  3 ask  4 dim  8 alert");
-    }
-    // Paused must be visible even while the spinner runs: it is the one state where nothing reaches the keypad.
-    if (st.paused) fit(SMALL, X0 + 2, hy, (modeX - X0 - 2) / SMALL.cw, "paused: answers on the PC  1 resume", T->warning);
-    else fit(SMALL, X0 + 2, hy, (modeX - X0 - 2) / SMALL.cw, hint, T->dim);
-}
-
-// The session picker (6): which sessions the keypad mirrors, which one it
-// shows.
-void drawSessions(const Model &m) {
-    const StatusModel &st = m.status;
-    int16_t right = indicators(m, 3);
-    gStar(X0, 3, T->claude, 4);
-    text(MONO, X0 + 2 * MONO.cw, 3, "Sessions", T->text, true);
-    char info[32];
-    snprintf(info, sizeof(info), "%u live", st.n);
-    int16_t iw = utf8Length(info) * SMALL.cw;
-    text(SMALL, right - iw, 6, info, T->dim);
-    rule(22, T->faint);
-
-    constexpr int ROWS = 8;
-    int16_t y0 = 25;
-    int rowsTotal = st.n;
-    int top = m.pick - ROWS + 1 > 0 ? m.pick - ROWS + 1 : 0;
-    for (int r = top; r < rowsTotal && r < top + ROWS; r++) {
-        int16_t y = y0 + (r - top) * 16;
-        bool cur = r == m.pick;
-        if (cur) gChevron(X0, y, T->claude);
-        const SessionInfo &x = st.s[r];
-        char num[6];
-        snprintf(num, sizeof(num), "%d.", r + 1);
-        text(MONO, X0 + 2 * MONO.cw, y, num, cur ? T->claude : T->dim);
-        uint16_t c = stateColor(x.state);
-        cv->fillCircle(X0 + 5 * MONO.cw + 3, y + 8, 3, c);
-        const char *name = x.name[0] ? x.name : x.project[0] ? x.project : x.id;
-        // [title] [project, dim] [state]: the state is never cut, the project gives way first
-        char state[24];
-        if (busy(x.state)) {
-            char el[16];
-            fmtElapsed(el, sizeof(el), millis() - x.startedAt);
-            snprintf(state, sizeof(state), "working %s", el);
-        } else {
-            snprintf(state, sizeof(state), "%s", stateWord(x.state));
-        }
-        bool shown = !strcmp(x.id, st.sel);
-        int scells = utf8Length(state);
-        int16_t sx = 320 - X0 - (shown ? 12 : 0) - scells * SMALL.cw;
-        fit(SMALL, sx, y + 3, scells, state, busy(x.state) || waiting(x.state) ? c : T->dim);
-        int pcells = utf8Length(x.project);
-        if (pcells > 12) pcells = 12;
-        int16_t rx = sx - (pcells ? (pcells + 1) * SMALL.cw : 0);
-        if (pcells) fit(SMALL, rx, y + 3, pcells, x.project, T->dim);
-        int ncells = (rx - (X0 + 7 * MONO.cw) - 4) / MONO.cw;
-        fit(MONO, X0 + 7 * MONO.cw, y, ncells, name, cur ? T->claude : T->text, cur);
-        if (shown) gCheck(320 - X0 - 10, y, T->success);
-    }
-    if (top > 0) gTri(320 - X0 - 6, y0 - 1, true, T->dim);
-    if (top + ROWS < rowsTotal) gTri(320 - X0 - 6, y0 + ROWS * 16 - 6, false, T->dim);
-    hintLine(m, "knob move  7 show  5 back");
-}
-
-// One slider: label, a track with a tick per choice and a knob at the chosen one, the choice's name.
-void slider(int16_t y, const char *label, const char (*items)[12], uint8_t n, int idx, bool cur, bool editing) {
-    uint16_t c = editing ? T->claude : cur ? T->text : T->dim;
-    if (cur) gChevron(X0, y, T->claude);
-    text(MONO, X0 + 2 * MONO.cw, y, label, c, cur);
-    int16_t x0 = X0 + 10 * MONO.cw, w = 130;
-    int16_t ty = y + 8;
-    int span = n > 1 ? n - 1 : 1;
-    cv->drawFastHLine(x0, ty, w, T->faint);
-    for (uint8_t i = 0; i < n; i++) cv->drawFastVLine(x0 + w * i / span, ty - 3, 7, T->faint);
-    int16_t kx = x0 + w * idx / span;
-    cv->drawFastHLine(x0, ty, kx - x0, c);
-    cv->fillCircle(kx, ty, editing ? 6 : 5, c);
-    int16_t vx = x0 + w + 14;
-    fit(MONO, vx, y, (320 - X0 - vx) / MONO.cw, items[idx], c, cur);
-}
-
-// The model and effort sliders (7 on the status screen): what the project's next session starts with.
-void drawTune(const Model &m) {
-    const TuneModel &tn = m.status.tune;
-    int16_t right = indicators(m, 3);
-    gStar(X0, 3, T->claude, 4);
-    text(MONO, X0 + 2 * MONO.cw, 3, "Next session", T->text, true);
-    const SessionInfo *s = m.view < m.status.n ? &m.status.s[m.view] : nullptr;
-    if (s && s->project[0]) {
-        int cells = utf8Length(s->project);
-        if (cells > 16) cells = 16;
-        fit(SMALL, right - cells * SMALL.cw, 6, cells, s->project, T->dim);
-    }
-    rule(22, T->faint);
-    slider(44, "Model", tn.model, tn.nModel, m.tuneM, m.tuneRow == 0, m.tuneEdit && m.tuneRow == 0);
-    slider(84, "Effort", tn.effort, tn.nEffort, m.tuneE, m.tuneRow == 1, m.tuneEdit && m.tuneRow == 1);
-    text(SMALL, X0 + 2 * MONO.cw, 120, "Applies to the next session in this project", T->dim);
-    hintLine(m, m.tuneEdit ? "knob change  7 save  5 cancel" : "knob move  7 edit  5 back");
-}
-
-// "+2  project 4:59": requests waiting behind this one, the project and the
-// countdown, dim and right-aligned so it ends at xRight. Returns its width.
-int16_t dialogInfo(const Model &m, int16_t xRight, int16_t y) {
-    const ScreenModel &sc = m.screen;
-    char info[72];   // never cut the countdown
-    int n = 0;
-    if (m.status.queue) n = snprintf(info, sizeof(info), "+%u  ", m.status.queue);
-    n += snprintf(info + n, sizeof(info) - n, "%s", sc.project);
-    if (sc.expiresAt) {
-        int32_t left = (int32_t)(sc.expiresAt - millis()) / 1000;
-        if (left < 0) left = 0;
-        snprintf(info + n, sizeof(info) - n, " %ld:%02ld", (long)(left / 60), (long)(left % 60));
-    }
-    int cells = utf8Length(info);
-    if (cells > 24) cells = 24;
-    fit(SMALL, xRight - cells * SMALL.cw, y, cells, info, T->dim);
-    return cells * SMALL.cw;
-}
-
-// What Esc does, for the hint line.
-const char *escHint(const ScreenModel &sc) {
-    return !sc.esc[0] ? "" : !strcmp(sc.esc, "done") ? "  5 done" : "  5 back";
-}
-
-// Keeps the cursor inside a window of `rows` options; returns the first visible.
-int windowTop(ScreenModel &sc, int total, int rows) {
-    int top = sc.top;
-    if (sc.cursor >= 0 && sc.cursor < top) top = sc.cursor;
-    if (sc.cursor >= top + rows) top = sc.cursor - rows + 1;
-    if (top > total - rows) top = total - rows;
-    if (top < 0) top = 0;
-    sc.top = (uint8_t)top;
-    return top;
-}
-
-// Claude Code's dialog: a rounded box, bold title, the command or question,
-// and numbered options with the ❯ cursor. Permissions, questions, multi-select.
-void drawDialog(Model &m) {
-    ScreenModel &sc = m.screen;
-    bool multi = sc.tpl == Tpl::Multi;
-    uint16_t c = tone(sc.tone);
-    int16_t bx = X0, bw = 320 - 2 * X0, bottom = 170 - SMALL.line - 6;
-    box(bx, 2, bw, bottom - 2, c);
-    int16_t x = bx + 8, cells = (bw - 16) / MONO.cw, y = 7;
-
-    // title  ........  +1  project 4:59
-    int16_t iw = dialogInfo(m, x + cells * MONO.cw, y + 3);
-    fit(MONO, x, y, cells - iw / MONO.cw - 1, sc.title, c, true);
-    y += MONO.line + 3;
-
-    // options take what they need (4 rows, or all the space a question without a body leaves), then the question, then the body
-    int total = multi ? sc.nItems + 1 : sc.nItems;
-    int need = sc.q[0] ? textWrap(sc.q, cells * MONO.cw, measureCb, (void *)&MONO, lines, 128) : 0;
-    int maxOpt = 4;
-    if (!sc.body[0]) {
-        int spare = (bottom - 3 - y) / MONO.line - (need < 3 ? need : 3);
-        if (spare > maxOpt) maxOpt = spare;
-    }
-    int optRows = total < maxOpt ? total : maxOpt;
-    int16_t optY = bottom - 3 - optRows * MONO.line;
-    int qRows = 0;
-    if (sc.q[0]) {   // the question gets the rows it needs: up to 2 under a body, 3 without
-        int room = (optY - y) / MONO.line;
-        qRows = need < (sc.body[0] ? 2 : 3) ? need : (sc.body[0] ? 2 : 3);
-        if (qRows > room) qRows = room;
-    }
-    int16_t qY = optY - qRows * MONO.line - (qRows ? 2 : 0);
-    if (!sc.body[0] && qRows) qY = y;   // a question with no body sits under the title
-
-    if (sc.body[0]) {   // the command / plan / text: small font, scrollable
-        bool focus = sc.cursor < 0;
-        int rows = (qY - 2 - y) / SMALL.line;
-        int totalRows = 0;
-        int bodyCells = cells * MONO.cw / SMALL.cw - 4;
-        uint16_t bc = focus ? T->text : T->dim;
-        int shown = rows > 0 ? wrap(SMALL, x + 2 * SMALL.cw, y, bodyCells, rows, sc.body, bc, sc.scroll, &totalRows, sc.diff)
-                             : 0;
-        sc.maxScroll = (int16_t)(totalRows > rows ? totalRows - rows : 0);
-        if (sc.scroll > sc.maxScroll) sc.scroll = sc.maxScroll;
-        if (totalRows > shown && rows > 0) {   // a scrollbar, bright while the body has focus
-            int track = rows * SMALL.line, thumb = track * shown / totalRows;
-            int pos = sc.maxScroll ? (track - thumb) * sc.scroll / sc.maxScroll : 0;
-            cv->fillRect(bx + bw - 6, y + pos, 2, thumb < 6 ? 6 : thumb, focus ? c : T->faint);
-        }
-    } else {
-        sc.maxScroll = 0;
-    }
-    if (qRows) wrap(MONO, x, qY, cells, qRows, sc.q, T->text);
-
-    int top = windowTop(sc, total, optRows);
-    for (int r = top; r < total && r < top + optRows; r++) {
-        int16_t oy = optY + (r - top) * MONO.line;
-        bool cur = r == sc.cursor;
-        uint16_t lc = cur ? c : T->text;
-        if (cur) gChevron(x, oy, c);
-        if (multi && r == sc.nItems) {   // the Submit row
-            text(MONO, x + 2 * MONO.cw, oy, "Submit", cur ? c : T->claude, true);
-            continue;
-        }
-        char num[5];
-        snprintf(num, sizeof(num), "%d.", r + 1);
-        text(MONO, x + 2 * MONO.cw, oy, num, cur ? c : T->dim);
-        int16_t lx = x + (r + 1 >= 10 ? 6 : 5) * MONO.cw;
-        int lcells = cells - (lx - x) / MONO.cw;
-        if (multi) {
-            bool on = sc.picked[r];
-            text(MONO, lx, oy, "[ ]", on ? c : T->dim);
-            if (on) gCheck(lx + MONO.cw, oy, c);
-            lx += 4 * MONO.cw;
-            lcells -= 4;
-        }
-        fit(MONO, lx, oy, lcells, sc.items[r], lc);
-    }
-    if (top > 0) gTri(bx + bw - 10, optY + 2, true, T->dim);
-    if (top + optRows < total) gTri(bx + bw - 10, optY + optRows * MONO.line - 7, false, T->dim);
-
-    char hint[64];
-    const char *esc = escHint(sc);
-    if (sc.cursor < 0) snprintf(hint, sizeof(hint), "knob scroll  7 back to the options%s", esc);
-    else if (multi) snprintf(hint, sizeof(hint), "knob move  7 tick/submit%s", esc);
-    else if (sc.maxScroll > 0 && sc.cursor == 0) snprintf(hint, sizeof(hint), "7 select  knob up: read all%s", esc);
-    else snprintf(hint, sizeof(hint), "knob move  7 select%s", esc);
-    hintLine(m, hint);
-}
-
-// Your turn (Claude finished): the transcript, then the
-// choices as numbered options with the ❯ cursor, like every other dialog.
-void drawPromptScreen(Model &m) {
-    ScreenModel &sc = m.screen;
-    // header: ✻ Claude finished  ........  money-mind 4:59
-    int16_t right = 320 - X0;
-    int16_t iw = dialogInfo(m, right, 6);
-    gStar(X0, 3, T->claude, 4);
-    fit(MONO, X0 + 2 * MONO.cw, 3, (right - iw - X0) / MONO.cw - 3, sc.title, T->text, true);
-    rule(22, T->faint);
-
-    int rows = sc.nItems < 3 ? sc.nItems : 3;
-    int16_t listY = 170 - SMALL.line - 6 - rows * MONO.line;
-    // Claude's message, from its end; 4 on the first option scrolls back through it
-    int16_t tTop = 24, tBottom = listY - 4;
-    int vis = (tBottom - tTop) / SMALL.line;
-    int total = transcriptRows(m.status);
-    sc.maxScroll = (int16_t)(total > vis ? total - vis : 0);
-    if (sc.scroll > sc.maxScroll) sc.scroll = sc.maxScroll;
-    if (sc.scroll < 0) sc.scroll = 0;
-    bool focus = sc.cursor < 0;
-    drawTranscript(m.status, tTop, tBottom, focus ? sc.maxScroll - sc.scroll : 0);
-    if (focus && sc.maxScroll > 0) {   // a scrollbar while reading
-        int track = vis * SMALL.line, thumb = track * vis / total;
-        int pos = (track - thumb) * sc.scroll / sc.maxScroll;
-        cv->fillRect(320 - X0 - 2, tTop + pos, 2, thumb < 6 ? 6 : thumb, T->claude);
-    }
-    rule(listY - 3, T->faint);
-
-    int top = windowTop(sc, sc.nItems, rows);
-    for (int r = top; r < sc.nItems && r < top + rows; r++) {
-        int16_t y = listY + (r - top) * MONO.line;
-        bool on = r == sc.cursor;
-        if (on) gChevron(X0, y, T->claude);
-        char num[5];
-        snprintf(num, sizeof(num), "%d.", r + 1);
-        text(MONO, X0 + 2 * MONO.cw, y, num, on ? T->claude : T->dim);
-        fit(MONO, X0 + 5 * MONO.cw, y, 30, sc.items[r], on ? T->claude : T->text);
-    }
-    if (top > 0) gTri(320 - X0 - 6, listY + 2, true, T->dim);
-    if (top + rows < sc.nItems) gTri(320 - X0 - 6, listY + rows * MONO.line - 7, false, T->dim);
-    const char *esc = escHint(sc);
-    char hint[64];
-    if (focus) snprintf(hint, sizeof(hint), "knob scroll  7 back to the options%s", esc);
-    else if (sc.maxScroll > 0 && sc.cursor == 0) snprintf(hint, sizeof(hint), "7 select  knob up: read back%s", esc);
-    else snprintf(hint, sizeof(hint), "knob move  7 select%s", esc);
-    hintLine(m, hint);
+    hintLine(m, "knob scroll  5 back  7 go to tab  1 dim  8 alert");
 }
 
 void drawOta(const Model &m) {
@@ -866,15 +758,19 @@ void uiBrightness(uint8_t pct) {
     ledcWrite(PIN_LCD_BL, (uint32_t)pct * 255 / 100);
 }
 
+Phase uiPhase(const char *s) {
+    for (uint8_t i = 0; i < sizeof(PHASE_WORDS) / sizeof(PHASE_WORDS[0]); i++)
+        if (!strcmp(s, PHASE_WORDS[i])) return (Phase)i;
+    return Phase::Idle;   // a word this firmware does not know
+}
+
 bool uiAnimating(const Model &m) {
     if (m.mode == Mode::Boot || m.mode == Mode::Waiting || m.mode == Mode::Ota) return true;
-    if (m.mode == Mode::Sessions) {   // the elapsed timers
-        for (uint8_t i = 0; i < m.status.n; i++) if (busy(m.status.s[i].state)) return true;
-        return false;
-    }
-    if (m.mode != Mode::Status || m.status.n == 0) return false;
-    const SessionInfo &s = m.status.s[m.view < m.status.n ? m.view : 0];
-    return busy(s.state);
+    if (m.mode != Mode::Home || m.status.n == 0 || m.dimmed) return false;
+    if (millis() - m.switchedAt < FLASH_MS) return true;
+    for (uint8_t i = 0; i < m.status.n; i++)   // anything moving on screen: the big icon, the strip
+        if (m.status.s[i].phase != Phase::Idle || millis() - m.status.s[i].activeAt < 2000) return true;
+    return false;
 }
 
 void uiRender(Model &m) {
@@ -883,13 +779,11 @@ void uiRender(Model &m) {
     switch (m.mode) {
         case Mode::Boot: drawBoot(); break;
         case Mode::Waiting: drawWaiting(m); break;
-        case Mode::Status: drawStatus(m); break;
-        case Mode::Sessions: drawSessions(m); break;
-        case Mode::Tune: drawTune(m); break;
-        case Mode::Screen:
-            if (m.screen.tpl == Tpl::Prompt) drawPromptScreen(m);
-            else drawDialog(m);
+        case Mode::Home:
+            if (m.card) drawHome(m);
+            else drawIconFace(m);
             break;
+        case Mode::Detail: drawDetail(m); break;
         case Mode::Ota: drawOta(m); break;
     }
     cv->flush();

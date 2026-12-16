@@ -2,8 +2,8 @@
 turns new lines into what the keypad mirrors: your prompts, Claude's text, tool
 calls and errors. Thinking, tool output and file contents are never taken.
 
-This is the single source of truth for the live feed: hooks only decide
-(permissions, questions, stop); they do not carry text."""
+It is also how the agent knows which tools, subagents and background jobs are
+running: hooks only mark the turns (prompt, request, finished)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ MAX_CHUNK = 4 << 20  # at most this much new data per poll
 
 USER, CLAUDE, TOOL, RESULT = "u", "c", "t", "r"  # the keypad's transcript kinds
 INTERRUPT = "i"  # you stopped Claude: not shown, but the session is no longer working
+AGENT_TOOLS = ("Task", "Agent")  # tool calls that run a subagent
 
 
 @dataclass
@@ -98,6 +99,38 @@ class Tail:
         self.seen = False  # whether anything was ever read
         self.activity = 0  # lines of the main conversation read so far (anything new means Claude moved on)
         self.lines = self.conversation = 0  # JSON lines read, and how many of them were user/assistant messages
+        self.open: dict[str, tuple[str, str]] = {}  # tool calls without a result yet: id -> (tool, summary)
+        self.bg = 0  # background shells and agents started and not yet reported finished
+
+    def subagents(self) -> int:
+        """Subagents running now: Task / Agent calls in the foreground without a result."""
+        return sum(1 for name, _ in self.open.values() if name in AGENT_TOOLS)
+
+    def tool(self) -> tuple[str, str]:
+        """The latest tool still running, other than subagents: (name, summary), or ("", "")."""
+        for name, detail in reversed(self.open.values()):
+            if name not in AGENT_TOOLS:
+                return name, detail
+        return "", ""
+
+    def turn_over(self) -> None:
+        """Claude finished or was stopped: nothing it started in the foreground is still running."""
+        self.open.clear()
+
+    def _track(self, e: dict[str, Any]) -> None:
+        """Keeps open tool calls and background jobs up to date from one main-conversation line."""
+        msg = e.get("message") if isinstance(e.get("message"), dict) else {}
+        for b in _blocks(msg.get("content")):
+            if e.get("type") == "assistant" and b.get("type") == "tool_use" and s(b, "id"):
+                inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+                if inp.get("run_in_background") is True:
+                    self.bg += 1  # its result comes at once; it reports later in a <task-notification>
+                else:
+                    self.open[s(b, "id")] = (s(b, "name"), summarize(s(b, "name"), inp))
+            elif e.get("type") == "user" and b.get("type") == "tool_result":
+                self.open.pop(s(b, "tool_use_id"), None)
+            elif e.get("type") == "user" and b.get("type") == "text" and s(b, "text").lstrip().startswith("<task-notification"):
+                self.bg = max(0, self.bg - 1)
 
     def readable(self) -> bool:
         """False when plenty of lines were read but none is a conversation message: the file's
@@ -124,6 +157,7 @@ class Tail:
                     self.activity += 1
                 self.cwd = s(e, "cwd") or self.cwd
                 self.mode = s(e, "permissionMode") or self.mode
+                self._track(e)
             out.extend(parse(e))
         return out
 
@@ -157,6 +191,7 @@ class Tail:
                     b = b[i + 1:]  # drop the partial first line
                 cut = b.rfind(b"\n") + 1
                 self.title = self.cwd = self.mode = ""
+                self.open, self.bg = {}, 0
                 entries = self._lines(b[:cut])
                 if len(entries) >= self.history or window >= size or window >= MAX_WINDOW:
                     break

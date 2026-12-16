@@ -45,9 +45,9 @@ void setup() {
 void loop() {
     bool changed = appLoop();
     uint32_t now = millis();
-    // Redraw on change; animate the spinner at ~8 fps, otherwise tick once a
+    // Redraw on change; animate the state icons at ~20 fps, otherwise tick once a
     // second for timers and overlays.
-    if (changed || now - lastFrame > (uiAnimating(model) ? 120u : 1000u)) {
+    if (changed || now - lastFrame > (uiAnimating(model) ? ANIM_MS : 1000u)) {
         uiRender(model);
         lastFrame = now;
     }

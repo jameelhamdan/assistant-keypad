@@ -1,18 +1,19 @@
-"""The Claude Code command hook. It must never fail: whatever happens, it
-prints a JSON object and exits 0. `{}` means "no decision".
+"""The Claude Code command hook. It must never fail and never make Claude Code
+wait: whatever happens, it prints `{}` (no decision) and exits 0.
 
 Standard library only (plus keypad.ipc and keypad.dirs): it starts on every
-prompt, tool call, permission, question and stop, so it must start quickly."""
+prompt, permission request, question and stop, so it must start quickly."""
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 
-# Events whose hook may wait for a key press (PreToolUse only for AskUserQuestion).
-BLOCKING = {"PermissionRequest", "Stop"}
-QUICK_TIMEOUT = 10  # everything else answers at once; never let a stuck agent stall Claude Code
-GRACE = 20  # a blocking hook gives up this long after the agent's own timeout
+QUICK_TIMEOUT = 5  # never let a stuck agent stall Claude Code
+ANCESTORS = 12  # how far up the process tree the terminal is looked for
+ENV_HINTS = ("TERM_PROGRAM", "WT_SESSION", "ITERM_SESSION_ID", "TMUX", "TMUX_PANE", "TERM_SESSION_ID",
+             "VSCODE_GIT_IPC_HANDLE", "KITTY_WINDOW_ID", "WEZTERM_PANE")
 
 
 def _clip(s: str, n: int) -> str:
@@ -22,11 +23,11 @@ def _clip(s: str, n: int) -> str:
 
 
 def slim(p: dict) -> dict:
-    """Keeps only what the agent displays or needs to answer. Tool output,
-    file contents and transcripts never leave the hook process."""
+    """Keeps only what the agent shows. Tool output, file contents and
+    transcripts never leave the hook process."""
     out = {k: p[k] for k in ("session_id", "cwd", "hook_event_name", "permission_mode", "agent_id", "agent_type",
-                             "source", "reason", "notification_type", "error_type", "stop_hook_active") if k in p}
-    for k, n in (("prompt", 2000), ("last_assistant_message", 8000), ("message", 300), ("error", 400)):
+                             "source", "reason", "notification_type", "error_type") if k in p}
+    for k, n in (("prompt", 300), ("last_assistant_message", 300), ("message", 300), ("error", 300)):
         if isinstance(p.get(k), str):
             out[k] = _clip(p[k], n)
     if isinstance(tp := p.get("transcript_path"), str) and tp:
@@ -37,43 +38,83 @@ def slim(p: dict) -> dict:
     out["tool_name"] = tool
     inp = p.get("tool_input") if isinstance(p.get("tool_input"), dict) else {}
     if tool == "AskUserQuestion":
-        out["tool_input"] = inp  # echoed back in updatedInput: must be complete
+        qs = inp.get("questions") if isinstance(inp.get("questions"), list) else []
+        out["tool_input"] = {"questions": [{"question": _clip(q["question"], 300)} for q in qs[:4]
+                                           if isinstance(q, dict) and isinstance(q.get("question"), str)]}
         return out
-    if tool in ("Edit", "MultiEdit", "Write", "NotebookEdit"):  # the change itself, shown as a diff to approve
-        for k in ("old_string", "new_string", "content", "new_source"):
-            if isinstance(v := inp.get(k), str):
-                out.setdefault("change", {})[k] = _clip(v, 4000)
-        if isinstance(edits := inp.get("edits"), list):
-            out.setdefault("change", {})["edits"] = [
-                {k: _clip(e[k], 2000) for k in ("old_string", "new_string") if isinstance(e.get(k), str)}
-                for e in edits[:10] if isinstance(e, dict)]
-    if isinstance(sugg := p.get("permission_suggestions"), list):
-        out["permission_suggestions"] = sugg[:8]  # echoed back as updatedPermissions ("don't ask again")
-    keep = {k: _clip(v, 1400 if k in ("command", "plan") else 600)  # commands and plans whole: they are approved from them
-            for k in ("command", "description", "file_path", "notebook_path", "pattern", "url", "query", "prompt", "title",
-                      "path", "plan") if isinstance(v := inp.get(k), str)}
-    if not keep:
-        for k, v in inp.items():
-            if isinstance(v, str) and len(keep) < 4:
-                keep[k] = _clip(v, 200)
-    out["tool_input"] = {**keep, **out.pop("change", {})}
+    keep = {k: _clip(v, 300) for k in ("command", "description", "file_path", "notebook_path", "pattern", "url", "query",
+                                       "prompt", "path") if isinstance(v := inp.get(k), str)}
+    out["tool_input"] = keep
     return out
 
 
-def blocking_timeout() -> float:
-    """How long to wait for the keypad: the agent's configured timeout (config.json) plus a margin."""
-    try:
-        from .dirs import data_dir
+# ---- where the session's terminal is (SessionStart only) ----
 
-        with open(data_dir() / "config.json", encoding="utf-8") as f:
-            t = int(json.load(f)["behavior"]["timeout"])
-    except (OSError, ValueError, KeyError, TypeError):
-        t = 300
-    return min(max(t, 10), 3600) + GRACE
+def _tree_win() -> dict[int, tuple[int, str]]:
+    """pid -> (parent pid, exe name), from a Toolhelp snapshot."""
+    import ctypes
+    from ctypes import wintypes
+
+    class PE(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snap = k32.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    out: dict[int, tuple[int, str]] = {}
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return out
+    try:
+        e = PE()
+        e.dwSize = ctypes.sizeof(PE)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            out[e.th32ProcessID] = (e.th32ParentProcessID, e.szExeFile)
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+    return out
+
+
+def _tree_ps() -> tuple[dict[int, tuple[int, str]], dict[int, str]]:
+    """pid -> (parent pid, command name), and pid -> tty, from one `ps`."""
+    import subprocess
+
+    tree, ttys = {}, {}
+    r = subprocess.run(["ps", "-Ao", "pid=,ppid=,tty=,comm="], capture_output=True, text=True, timeout=2)
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) == 4 and parts[0].isdigit() and parts[1].isdigit():
+            pid = int(parts[0])
+            tree[pid] = (int(parts[1]), os.path.basename(parts[3]))
+            if parts[2] not in ("?", "??", "-"):
+                ttys[pid] = "/dev/" + parts[2] if not parts[2].startswith("/") else parts[2]
+    return tree, ttys
+
+
+def locator() -> dict:
+    """What the agent needs to bring this session's terminal tab to the front: the
+    chain of parent processes, the terminal device and the terminal's environment."""
+    out: dict = {"env": {k: os.environ[k][:200] for k in ENV_HINTS if os.environ.get(k)}}
+    try:
+        tree, ttys = (_tree_win(), {}) if sys.platform == "win32" else _tree_ps()
+        chain, pid = [], os.getppid()
+        while pid > 1 and pid in tree and len(chain) < ANCESTORS:
+            parent, name = tree[pid]
+            chain.append([pid, name])
+            if pid in ttys and "tty" not in out:
+                out["tty"] = ttys[pid]
+            pid = parent
+        out["chain"] = chain
+    except Exception:
+        pass
+    return out
 
 
 def run_hook(args: list[str]) -> int:
-    out: object = {}
     try:
         if len(args) == 1:
             event = args[0]
@@ -81,15 +122,12 @@ def run_hook(args: list[str]) -> int:
             if isinstance(payload, dict):
                 from . import ipc
 
-                waits = event in BLOCKING or (event == "PreToolUse" and payload.get("tool_name") == "AskUserQuestion")
-                timeout = blocking_timeout() if waits else QUICK_TIMEOUT
-                # "wait": how long this hook stays: the agent never keeps a dialog open past it
-                req = {"event": event, "payload": slim(payload), "wait": timeout}
-                reply = ipc.request("POST", "/hook", req, timeout=timeout)
-                if isinstance(reply, dict):
-                    out = reply
+                body = slim(payload)
+                if event == "SessionStart":
+                    body["locator"] = locator()
+                ipc.request("POST", "/hook", {"event": event, "payload": body}, timeout=QUICK_TIMEOUT)
     except BaseException:  # agent not running, bad input, anything: behave as if no hook existed
-        out = {}
-    sys.stdout.write(json.dumps(out))
+        pass
+    sys.stdout.write("{}")
     sys.stdout.flush()
     return 0

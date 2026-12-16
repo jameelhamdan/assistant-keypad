@@ -38,16 +38,16 @@ def icon_image(rgb: tuple[int, int, int], mode: str = "sessions"):
 
 
 def tray_look(s: dict) -> tuple[str, tuple[int, int, int]]:
-    """The icon's three states: no keypad (or paused) -> "off"; a keypad
+    """The icon's three states: no keypad -> "off"; a keypad
     but no sessions -> "ready"; sessions -> colored by what they're doing."""
     sessions = s.get("sessions", [])
-    if s.get("paused") or not s.get("keypads"):
+    if not s.get("keypads"):
         return "off", COL_OFF
     if not sessions:
         return "ready", COL_IDLE
-    phases = {x.get("state") for x in sessions}
-    if s.get("busy") or phases & {"asking", "stopped"}:
+    phases = {x.get("phase") for x in sessions}
+    if phases & {"attention", "done", "error"}:
         return "sessions", COL_WAITING
-    if phases & {"working", "continuing"}:
+    if phases & {"thinking", "tool", "agent", "swarm", "background"}:
         return "sessions", COL_WORKING
     return "sessions", COL_IDLE

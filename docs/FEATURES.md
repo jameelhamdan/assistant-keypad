@@ -6,41 +6,33 @@ Everything Keypad does today. **Status** says how far each feature has been chec
 
 | Feature | What it does | Status |
 |---|---|---|
-| Live transcript | The selected Claude Code session: your prompts, Claude's text laid out as Markdown (bold, code, dim, lists), tool calls, errors, elapsed time, permission mode | HW, Sim |
-| Keys 1, 2, 3, 4, 8 on the status screen | 1 pause/resume, 2 next session, 3 "ask when finished" (always / only when away / never), 4 brightness, 8 "Claude finished" alert on/off. Never active on a dialog | HW, Sim, Test |
-| Knob | Turn: move the cursor, scroll long text (faster when turned fast; always one row per click in an option list). Press: Enter, the way to choose an option | Sim (acceleration feel: untested on HW) |
-| Key 7 / Enter | Select the highlighted option, tick/submit on multi-select; on the status screen, open the model and effort sliders | HW, Sim |
-| Model and effort sliders | Key 7 on the status screen: the knob moves between the two sliders, a press lets it change the value, a second press saves it to the project's `.claude/settings.local.json` for its next session; Esc keeps the old value | Test, Sim |
-| Key 5 / Esc | "Done" on the Claude-finished screen; jumps to the newest line on the status screen; does nothing on a decision | HW, Sim |
-| Key 6 | Session list; the knob walks it, press shows the session | Sim |
-| Dialog screens | Permission (edits shown as a coloured diff, scrollable body), single question, multi-select, "Claude finished" prompt list, countdown, "+N waiting" | HW, Sim |
-| Status screen | Spinner with timer, session state, permission-mode label, paused banner, toasts | HW, Sim |
+| Full-screen state icon | The shown session's Claude icon fills the screen, animated by state: idle (grey, breathing), thinking (orange, turning), tool (dots circling), agent (one orbiting spark), swarm (one spark per subagent), background (spreading ring), needs you (amber, blinking, "!"), finished (green, tick), error (red, "x"). Dots along the top show the other sessions; one line names the shown one | Sim, HW (flashed) |
+| Details card | Knob hold: the icon with title, project, permission mode, what it is doing, elapsed time, and a strip of every session on its key | Sim |
+| Transcript | Knob hold again: your prompts, Claude's text (Markdown), tool calls, errors; the knob scrolls | Sim |
+| Session keys | 1-8: show the session on that key; the same key again brings its terminal to the front. Keys stay with a session while it lives | Sim, Test |
+| Knob | Turn: previous / next session (transcript: scroll, faster when turned fast). Press: bring the shown session's terminal to the front | Sim |
+| Comes to the front | A session that starts needing you (request, finished, error) is shown and flashed in; plain activity switches at most every 4 s, and not within 10 s of a choice on the keypad | Test, Sim |
+| Dimming | Dims on battery when idle; the next key only wakes it; something newly needing you wakes it | Sim |
 | "Waiting for your computer" screen | Wi-Fi state, how long ago the PC was last seen | Sim |
-| Dimming | Dims on battery when idle; the next key only wakes it; requests and toasts wake it fully | Sim |
-| Safety rules | Press counts only if clean (no other key held) and ≥150 ms after its screen appeared; answered once per screen; stale answers are repeated, not re-asked | HW, Sim |
 
 ## 2. Claude Code integration
 
 | Feature | What it does | Status |
 |---|---|---|
-| Permission prompts | Yes / "Yes, don't ask again…" / No on the keypad; the hook returns allow/deny | HW, Sim |
-| Session-only "don't ask again" | Option `always_for_session` makes the rule last only for the Claude Code session | Test |
-| Questions (`AskUserQuestion`) | Single and multi-select answered on the keypad, with option descriptions; an "Other…" row hands free text back to the PC | HW, Sim |
-| Claude finished | *continue* (keeps Claude working); asked only when you have been away from the PC for a while (`ask_when_finished`: always / only when away / never) | Sim |
-| Light-up on finish | A toast wakes the keypad when Claude finishes and nothing is asked on it (`notify_when_finished`) | Sim |
-| Answered in the terminal first | The keypad dialog closes by itself | Test |
-| Fallback, never auto-approve | Paused, unreachable, no answer in 5 minutes (`timeout`), or a lost keypad past a 20 s grace: Claude Code asks in the terminal | Sim, Test |
+| Hooks that never decide | SessionStart/End, UserPromptSubmit, PreToolUse (AskUserQuestion only), PermissionRequest, Notification, Stop, StopFailure: each reports and answers `{}` at once | Test, HW (installed) |
+| Tools, subagents, background jobs | Read from the session's transcript: the running tool, open Task/Agent calls, `run_in_background` jobs until their notification | Test |
+| Finished until seen | A finished turn stays marked until its terminal tab is in front on the PC; finishing in the tab you look at is never flagged | Test |
 | Transcript privacy | Tool output and file contents are not read into the feed; secrets in prompts are redacted | Test |
-| Hooks installer | Hooks: SessionStart/End, UserPromptSubmit, PreToolUse (AskUserQuestion only), PermissionRequest, Stop. Adds/removes only its own hooks in `~/.claude/settings.json` (backup first, exact round trip), raises Claude Code's Stop-hook cap to 20 | Test, HW (installed) |
+| Hooks installer | Adds/removes only its own hooks in `~/.claude/settings.json` (backup first); removes the Stop-hook cap older versions set | Test, HW |
 
-## 3. Sessions
+## 3. Tab switching
 
 | Feature | What it does | Status |
 |---|---|---|
-| Several sessions | Up to 8 listed; the keypad shows the latest activity | Test, Sim |
-| Choosing a session | Picked from the keypad or the tray; stays shown until a request or a finished turn elsewhere needs you | Test, Sim |
-| A request from another session | Pulls the display to that session while it is on screen; requests queue one at a time (FIFO) | Sim |
-| Pick-up of running sessions | Sessions already running when Keypad starts are found from their transcripts | Test |
+| Locator | The SessionStart hook records the session's parent processes, tty and terminal environment; sessions started earlier are found by their Claude Code process's folder (psutil) | Test, HW (found on Windows) |
+| Windows | The terminal's window comes to the front; in Windows Terminal the tab whose title is the session's is selected (UI Automation); VS Code / Zed: the window | Untested on HW |
+| macOS | Terminal.app and iTerm2 select the tab by tty; tmux switches pane; other terminals come to the front as an app | Untested |
+| Tray menu | Clicking a session brings its terminal to the front | Untested |
 
 ## 4. Connectivity and security
 
@@ -50,8 +42,8 @@ Everything Keypad does today. **Status** says how far each feature has been chec
 | USB | Setup only: pairing, unpairing, flashing | HW |
 | Pairing | Tray → Add keypad…: three native pop-ups (name, Wi-Fi network, password); key stored in the keypad's NVS and the PC's state file | HW (Windows) |
 | Up to 3 computers per keypad | One is served at a time; a second is told who has it (`busy`); tray → Use keypad here takes it over | Test (real socket rig) |
-| Reconnect | A dropped link comes back by itself; an open screen is shown again; a lost answer is repeated | HW, Test |
-| Health counters | `keypad status` shows reconnects, ignored presses, hook timings | HW |
+| Reconnect | A dropped link comes back by itself; the sessions are sent again | HW, Test |
+| Health counters | `keypad status` shows reconnects, tab switches, hook timings | HW |
 | Protocol versioning | Fields can be added without a version bump; mismatches show "flash the keypad" | Test |
 | No web components | No HTTP server, page or browser anywhere; only outgoing HTTPS to GitHub for updates | By design |
 

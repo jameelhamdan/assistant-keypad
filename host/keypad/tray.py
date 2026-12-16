@@ -17,14 +17,8 @@ from .dirs import in_app_bundle, self_path
 from .trayicon import COL_OFF, icon_image, tray_look
 from .version import version
 
-STOP_PRESETS = [  # (ask_when_finished to set, label, whether a stored value counts as this one)
-    (0, "Always", lambda v: v == 0),
-    (60, "Only when I'm away", lambda v: v > 0),
-    (-1, "Never", lambda v: v < 0),
-]
 OPTIONS = [  # (path in config, label)
     (("behavior", "notify_when_finished"), "Light up the keypad when Claude finishes"),
-    (("behavior", "always_for_session"), "“Don't ask again” lasts this session only"),
     (("behavior", "auto_update"), "Update Keypad automatically"),
 ]
 
@@ -80,8 +74,9 @@ def _set_path(d: dict, path: tuple[str, ...], v: Any) -> None:
 
 
 def state_word(phase: str) -> str:
-    """A session's phase in a word, as the keypad's session list shows it."""
-    return {"working": "working", "continuing": "working", "asking": "needs you", "stopped": "needs you"}.get(phase, "idle")
+    """A session's phase in a word, for the menu."""
+    return {"thinking": "working", "tool": "working", "agent": "1 agent", "swarm": "agents", "background": "background",
+            "attention": "needs you", "done": "finished", "error": "error"}.get(phase, "idle")
 
 
 def session_label(x: dict) -> str:
@@ -118,7 +113,7 @@ class Tray:
         self.quitting = False
         self.updater = updater.Updater(
             auto=lambda: bool((self.cfg.get("behavior") or {}).get("auto_update", True)),
-            busy=lambda: bool(self.snap.get("busy")) or bool(self.snap.get("queue")),
+            busy=lambda: False,  # nothing waits on a keypad press any more
             say=dialog.notify, quit_for_update=self.quit, log=logging.getLogger("keypad"))
         self._sig = ""
         self._color: tuple[str, tuple[int, int, int]] | None = None  # (mode, rgb) last drawn
@@ -230,8 +225,6 @@ class Tray:
     def _head(self) -> str:
         if not self.ok:
             return "Agent not running, starting…"
-        if self.snap.get("paused"):
-            return "Paused, decisions stay on the PC"
         n = len(self.snap.get("keypads", []))
         return {0: "No keypad connected", 1: "1 keypad connected"}.get(n, f"{n} keypads connected")
 
@@ -248,9 +241,7 @@ class Tray:
             out += [self._keypad_item(d) for d in s.get("devices", [])[:8]]
             out += [Item("Add keypad…", self.act(self.add_keypad, True)), SEP]
             out += self._session_items()
-            out += [SEP, Item("Pause keypad", self.act(lambda: call("POST", "/pause", {"paused": not s.get("paused")})),
-                              checked=lambda _: bool(self.snap.get("paused"))),
-                    Item("Options", Menu(*self._option_items()))]
+            out += [SEP, Item("Options", Menu(*self._option_items()))]
         if rel := self.updater.available:
             out += [SEP, Item(f"Update to {rel.version}…", self.act(self.update_now, True))]
         out += [SEP,
@@ -295,26 +286,20 @@ class Tray:
         return Item(f"{name} · {how}", Menu(*sub))
 
     def _session_items(self) -> list:
-        """The sessions the keypad mirrors: click one to show it on the keypad."""
+        """The sessions the keypad mirrors: click one to bring its terminal to the front."""
         Item = self.pystray.MenuItem
         on = synced(self.snap)
         if not on:
             return [Item("No Claude Code sessions", None, enabled=False)]
-        out = [Item(f"{session_label(x)} · {state_word(x.get('state', ''))}",
-                    self.act(lambda sid=x["id"]: call("POST", "/session", {"id": sid})),
+        out = [Item(f"{session_label(x)} · {state_word(x.get('phase', ''))}",
+                    self.act(lambda sid=x["id"]: call("POST", "/focus", {"id": sid})),
                     checked=lambda _, sid=x["id"]: self.snap.get("current") == sid, radio=True) for x in on]
         return out
 
     def _option_items(self) -> list:
-        Item, Menu = self.pystray.MenuItem, self.pystray.Menu
-        out = [Item(label, self.act(lambda p=path: self.edit_config(lambda cfg: _set_path(cfg, p, not _get_path(cfg, p)))),
-                    checked=lambda _, p=path: bool(_get_path(self.cfg, p))) for path, label in OPTIONS]
-
-        out.insert(0, Item("When Claude finishes, ask on the keypad", Menu(*[
-            Item(label, self.act(lambda v=v: self.edit_config(lambda cfg: _set_path(cfg, ("behavior", "ask_when_finished"), v))),
-                 radio=True, checked=lambda _, is_it=is_it: is_it(_get_path(self.cfg, ("behavior", "ask_when_finished"))))
-            for v, label, is_it in STOP_PRESETS])))
-        return out
+        Item = self.pystray.MenuItem
+        return [Item(label, self.act(lambda p=path: self.edit_config(lambda cfg: _set_path(cfg, p, not _get_path(cfg, p)))),
+                     checked=lambda _, p=path: bool(_get_path(self.cfg, p))) for path, label in OPTIONS]
 
     # ---- actions ----
 
@@ -335,8 +320,8 @@ class Tray:
         if claudecfg.check(self.bin).installed:
             dialog.notify("Keypad is running", how)
         elif dialog.confirm("Welcome to Keypad", "Connect Claude Code to the keypad?\n\nThis adds Keypad's hooks "
-                            "to ~/.claude (your settings file is backed up first). Nothing is ever approved without "
-                            f"a key press.\n\n{how}", "Connect", "Not now"):
+                            "to ~/.claude (your settings file is backed up first). They only report what each session is "
+                            f"doing; they never answer anything.\n\n{how}", "Connect", "Not now"):
             self._install_claude()
 
     def _install_claude(self) -> None:
