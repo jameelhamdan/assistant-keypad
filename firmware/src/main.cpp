@@ -8,6 +8,7 @@
 #include "crypto.h"
 #include "input.h"
 #include "model.h"
+#include "sound.h"
 #include "ui.h"
 
 namespace {
@@ -37,6 +38,7 @@ void setup() {
 
     uiBegin();
     inputBegin();
+    soundBegin();
     appBegin();
     if (!cryptoSelfTest()) appToast("Crypto self-test failed", Tone::Danger, 10000);
     startWatchdog();
@@ -44,6 +46,7 @@ void setup() {
 
 void loop() {
     bool changed = appLoop();
+    soundPoll();
     uint32_t now = millis();
     // Redraw on change; animate the state icons at ~20 fps, otherwise tick once a
     // second for timers and overlays.

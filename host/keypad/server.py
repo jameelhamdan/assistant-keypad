@@ -37,6 +37,7 @@ class Server:
         r("POST", "/devices/(?P<id>[^/]+)/provision", self.provision)
         r("POST", "/devices/(?P<id>[^/]+)/unpair", self.unpair)
         r("POST", "/devices/(?P<id>[^/]+)/take", self.take)
+        r("POST", "/devices/(?P<id>[^/]+)/demo", self.demo)
         r("POST", "/devices/(?P<id>[^/]+)/update", self.update)
         r("GET", "/firmware", lambda b, **_: {"bundled": firmware.image() is not None, "version": firmware.version()})
 
@@ -108,6 +109,10 @@ class Server:
         def upd(d: config.Device) -> None:
             if isinstance(b.get("name"), str) and b["name"].strip():
                 d.name = proto.fit(b["name"].strip(), proto.DEVICE_NAME)
+            if isinstance(b.get("face"), int) and not isinstance(b["face"], bool) and 0 <= b["face"] < len(config.FACES):
+                d.face = b["face"]
+            if isinstance(b.get("sound"), bool):
+                d.sound = b["sound"]
 
         self.a.store.update(id, upd)
         self.hub.send_settings(id)
@@ -116,6 +121,11 @@ class Server:
 
     def unpair(self, b: dict, id: str, **_) -> dict:
         self.hub.unpair(id)
+        return ok()
+
+    def demo(self, b: dict, id: str, **_) -> dict:
+        if not self.hub.demo(id):
+            raise Fail("that keypad is not connected")
         return ok()
 
     def take(self, b: dict, id: str, **_) -> dict:

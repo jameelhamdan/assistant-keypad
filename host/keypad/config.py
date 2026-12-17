@@ -126,12 +126,17 @@ def write_atomic(path: Path, text: str | bytes, mode: int) -> None:
 # ---- machine state ---------------------------------------------------------------
 
 
+FACES = ("Spark", "Blob", "Clawd", "Vocaloid")  # firmware Face enum order
+
+
 @dataclass
 class Device:
     id: str
     name: str = ""
     key: str = ""  # pairing key (hex); empty = USB only
     brightness: int = 80
+    face: int = 0  # home icon look: index into FACES
+    sound: bool = True  # chimes on the keypad's speaker
     last_ip: str = ""
     ssid: str = ""
 

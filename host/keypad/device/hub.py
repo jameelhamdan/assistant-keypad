@@ -388,11 +388,12 @@ class Hub:
             self.send_settings(c.id)
 
     def send_settings(self, dev_id: str) -> None:
-        """Pushes brightness and name to one keypad."""
+        """Pushes brightness, name, face and sound to one keypad."""
         c, d = self.get(dev_id), self.store.device(dev_id)
         if not c or not d:
             return
-        c.send({"t": "settings", "brightness": d.brightness, "name": proto.fit(d.name, proto.DEVICE_NAME)})
+        c.send({"t": "settings", "brightness": d.brightness, "name": proto.fit(d.name, proto.DEVICE_NAME),
+                "face": d.face, "sound": d.sound})
 
     def _handle(self, c: Conn, m: dict[str, Any]) -> None:
         c._deliver(m)
@@ -422,6 +423,13 @@ class Hub:
             return sorted(self._conns.values(), key=lambda c: c.id)
 
     # ---- actions ----
+
+    def demo(self, dev_id: str, ms: int = 40000) -> bool:
+        """Has a connected keypad preview every state on its home face for `ms` (a key ends it)."""
+        c = self.get(dev_id)
+        if c:
+            c.send({"t": "demo", "ms": ms})
+        return c is not None
 
     def unpair(self, dev_id: str) -> None:
         """Tells a connected keypad to wipe its Wi-Fi pairing, then forgets it.

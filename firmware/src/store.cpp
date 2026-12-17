@@ -35,6 +35,8 @@ void storeLoad(Stored &s) {
     s.paired = s.nHosts > 0;
     prefs.getString("name", s.name, sizeof(s.name));
     s.brightness = prefs.getUChar("bright", 80);
+    s.face = prefs.getUChar("face", 0);
+    s.sound = prefs.getBool("sound", true);
     prefs.end();
 }
 
@@ -55,5 +57,7 @@ void storeSave(const Stored &s) {
     }
     prefs.putString("name", s.name);
     prefs.putUChar("bright", s.brightness);
+    prefs.putUChar("face", s.face);
+    prefs.putBool("sound", s.sound);
     prefs.end();
 }

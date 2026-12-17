@@ -20,7 +20,7 @@ cc = os.environ.get("CC", "").split() or zig + ["cc"]
 inc = [f"-I{here / 'shim'}", f"-I{fw / 'src'}", f"-I{fw / 'include'}", f"-I{gfx}", f"-I{u8}", f"-I{libs / 'ArduinoJson' / 'src'}"]
 flags = ["-O1", "-w", "-DNATIVE_TEST", "-DKEYPAD_FW_VERSION=\"sim\""]
 
-cpp = [here / "sim.cpp", fw / "src" / "app.cpp", fw / "src" / "ui.cpp", *sorted((fw / "src" / "text").glob("*.cpp")),
+cpp = [here / "sim.cpp", fw / "src" / "app.cpp", fw / "src" / "ui.cpp", *sorted((fw / "src" / "text").glob("*.cpp")), *sorted((fw / "src" / "faces").glob("*.cpp")),
        gfx / "Arduino_GFX.cpp", gfx / "Arduino_G.cpp", gfx / "Arduino_DataBus.cpp", gfx / "canvas" / "Arduino_Canvas.cpp"]
 csrc = [u8 / "u8g2_fonts.c"]
 

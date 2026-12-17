@@ -201,3 +201,28 @@ def test_waiting_says_when_the_computer_was_last_seen(kp):
     after = kp.image()
     row = (30, 76, 320, 96)
     assert ink(before, row) > 100 and before.crop(row).tobytes() != after.crop(row).tobytes()
+
+
+def test_the_preview_steps_through_the_states_and_a_key_ends_it(kp):
+    kp.msg(sc.one("idle"))
+    kp.wait(1000)
+    still = kp.image().crop((0, 150, 320, 170)).tobytes()   # the line naming the state
+    kp.msg({"t": "demo", "ms": 60000})
+    lines = set()
+    for _ in range(4):
+        kp.wait(4000)
+        lines.add(kp.image().crop((0, 150, 320, 170)).tobytes())
+    assert len(lines) >= 3, "every 4 s another state"
+    kp.key(2)
+    kp.wait(500)
+    assert not sent(kp, "session"), "the key only ends the preview"
+    assert kp.image().crop((0, 150, 320, 170)).tobytes() == still
+
+
+@pytest.mark.parametrize("face", range(4))
+def test_every_face_draws_every_state(kp, face):
+    kp.msg({**sc.SETTINGS, "face": face})
+    for state, kw in sc.STATES.items():
+        kp.msg(sc.one(state, **kw))
+        kp.wait(600)
+        assert ink(kp.image(), ICON) > 200, (face, state)

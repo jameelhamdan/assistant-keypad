@@ -18,6 +18,12 @@ if TYPE_CHECKING:
 ATTENTION_NOTICES = {"permission_prompt", "elicitation_dialog"}
 
 
+def is_usage_limit(kind: str, why: str) -> bool:
+    """The turn stopped because the plan's usage (or the rate limit) ran out."""
+    text = f"{kind} {why}".lower()
+    return any(w in text for w in ("rate_limit", "rate limit", "usage limit", "limit reached", "quota"))
+
+
 class Hooks:
     def __init__(self, agent: Agent):
         self.a = agent
@@ -67,5 +73,6 @@ class Hooks:
             a.sync(sid)  # Claude's last message is in the feed first
             a.finished(sid, clip(redact(s(p, "last_assistant_message")), 160), cwd)
         elif event == "StopFailure":
-            a.failed(sid, clip(redact(s(p, "error") or s(p, "error_type")), 160), cwd)
+            why = s(p, "error") or s(p, "error_type")
+            a.failed(sid, clip(redact(why), 160), cwd, limit=is_usage_limit(s(p, "error_type"), why))
 

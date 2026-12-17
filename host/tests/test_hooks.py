@@ -57,6 +57,14 @@ def test_a_failed_turn_is_an_error(env):
     e.hook("UserPromptSubmit", {"prompt": "go"})
     e.hook("StopFailure", {"error": "rate_limit"})
     assert phase(e) == "error"
+    assert e.a.sessions.get(SID).title == "Usage limit", "the keypad shows a session out of usage tired"
+
+
+def test_an_api_error_is_not_a_usage_limit(env):
+    e = env(connect=False)
+    e.hook("UserPromptSubmit", {"prompt": "go"})
+    e.hook("StopFailure", {"error": "server_error"})
+    assert e.a.sessions.get(SID).title == "Error"
 
 
 def test_a_secret_never_reaches_the_session_detail(env):

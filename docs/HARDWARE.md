@@ -63,6 +63,17 @@ GPIO16 (bot)    5       6       7       8       (rows, driven low one at a time)
 
 If turning is reversed, swap the CLK and DT wires. One detent is one step.
 
+### Speaker (optional)
+
+A passive piezo buzzer (or a small 8–32 Ω speaker) plays a short chime when a session needs you, finishes or fails. Turn it on or off per keypad from the tray (*keypad → Sound*).
+
+| Speaker pin | Connect to |
+|---|---|
+| + | GPIO10 (through a 100 Ω resistor for a magnetic speaker; a piezo needs none) |
+| − | GND |
+
+Use a *passive* buzzer: an active one only beeps at one pitch. For more volume drive the speaker through an NPN transistor or a PAM8302 amplifier from GPIO10. Pin and volume are `PIN_SPEAKER` / `SPEAKER_DUTY` in `config.h` (`PIN_SPEAKER = -1` builds without).
+
 ### Battery
 
 LiPo cells can burn if shorted, punctured or charged wrongly. Use a protected cell, keep it away from the screws and solder joints, and do not charge it unattended.
@@ -77,6 +88,7 @@ Plug the LiPo into the board's JST connector. Check polarity against the board's
 | 5, 6, 7, 8, 9 | LCD reset, CS, DC, WR, RD |
 | 39–42, 45–48 | LCD data D0–D7 |
 | 4 | battery voltage |
+| 10 | speaker (optional) |
 | 19, 20 | native USB |
 
 GPIO43/44 are UART0 unless "USB CDC on boot" is on, so the firmware refuses to build without `ARDUINO_USB_CDC_ON_BOOT=1` (set in `platformio.ini`).

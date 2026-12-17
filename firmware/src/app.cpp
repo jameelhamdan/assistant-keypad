@@ -13,6 +13,8 @@
 #include "input.h"
 #include "link.h"
 #include "model.h"
+#include "sound.h"
+#include "faces/face.h"
 #include "mem.h"
 #include "ota.h"
 #include "power.h"
@@ -134,8 +136,17 @@ void applySettings(JsonDocument &doc) {
     if (name[0]) strlcpy(stored.name, name, sizeof(stored.name));
     model.brightness = stored.brightness;
     copyText(model.name, sizeof(model.name), stored.name);
+    if (doc["face"].is<int>()) {
+        int f = doc["face"].as<int>();
+        if (f >= 0 && f < faceCount() && f != stored.face) stored.face = (uint8_t)f, changed = true;
+    }
+    if (doc["sound"].is<bool>() && doc["sound"].as<bool>() != stored.sound) stored.sound = doc["sound"].as<bool>(), changed = true;
+    model.face = stored.face;
+    model.sound = stored.sound;
+    soundMute(!model.sound);
     if (changed) storeSave(stored);
 }
+
 
 int clampInt(int v, int lo, int hi);
 
@@ -156,6 +167,7 @@ void applyStatus(JsonDocument &doc) {
     st.n = 0;
     uint32_t now = millis();
     bool urgent = false;
+    Chime chime = Chime::None;
     for (JsonObjectConst s : doc["sessions"].as<JsonArrayConst>()) {
         if (st.n >= MAX_SESSIONS) break;
         SessionInfo &x = st.s[st.n++];
@@ -175,6 +187,10 @@ void applyStatus(JsonDocument &doc) {
             bool before = false;
             for (uint8_t i = 0; i < wasN; i++) if (!strcmp(wasId[i], x.id)) before = wasWaiting[i];
             urgent |= !before;
+            if (!before) {
+                Chime c = x.phase == Phase::Attention ? Chime::Attention : x.phase == Phase::Error ? Chime::Error : Chime::Done;
+                if (chime == Chime::None || c == Chime::Attention) chime = c;
+            }
         }
     }
     strlcpy(st.sel, doc["sel"] | "", sizeof(st.sel));
@@ -187,6 +203,7 @@ void applyStatus(JsonDocument &doc) {
         st.logVer++;
         model.switchedAt = now;
     }
+    if (chime != Chime::None) soundPlay(chime);
     if (urgent) wake();   // something needs you: full brightness, so it catches your eye
 }
 
@@ -341,6 +358,13 @@ void onMessage(char *json, size_t len, Src src) {
         applyStatus(doc);
     } else if (!strcmp(t, "feed")) {
         applyFeed(doc);
+    } else if (!strcmp(t, "demo")) {   // preview every state on the home face
+        uint32_t ms = doc["ms"] | 40000u;
+        model.demoAt = millis();
+        model.demoUntil = model.demoAt + (ms > 120000u ? 120000u : ms);
+        model.mode = Mode::Home;
+        model.card = false;
+        wake();
     } else if (!strcmp(t, "toast")) {
         const char *lv = doc["level"] | "info";
         appToast(doc["text"] | "", !strcmp(lv, "info") ? Tone::Info : toneOf(lv), doc["ms"] | 2500);
@@ -473,6 +497,10 @@ void detailKey(uint8_t key) {
 
 void onKey(const KeyEvent &ev) {
     if (!ev.clean) return;   // one key at a time (the matrix has no diodes)
+    if (model.demoUntil && (int32_t)(millis() - model.demoUntil) < 0) {   // a key ends the preview, and only that
+        if (ev.action == KeyAction::Release) model.demoUntil = 0;
+        return;
+    }
     if (ev.key == KEY_ENC) {   // the knob: a press brings to front, a hold opens the transcript
         if (ev.action != KeyAction::Release) return;
         if (wakeOnly()) return;
@@ -579,6 +607,9 @@ void appBegin() {
     if (!stored.name[0]) strlcpy(stored.name, model.id, sizeof(stored.name));
     model.mode = Mode::Boot;
     model.brightness = stored.brightness;
+    model.face = stored.face < faceCount() ? stored.face : 0;
+    model.sound = stored.sound;
+    soundMute(!model.sound);
     model.paired = stored.paired;
     model.battery = -1;
     model.usbPower = usbPowered();

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from ..device.hub import Conn, Hub
 
 
+USAGE_LIMIT = "Usage limit"  # the title of a session stopped by the usage limit (the keypad shows it tired)
 BRIGHTNESS = (20, 50, 80, 100)  # what the brightness key steps through (%)
 POLL_EVERY = 0.3  # s between looks at the sessions' transcripts
 FRONT_EVERY = 1.0  # s between looks at which terminal is in front (only while a session waits to be seen)
@@ -116,12 +117,12 @@ class Agent:
         if x and x.unseen and self.config().behavior.notify_when_finished:
             self.toast(f"Claude finished: {x.project or short(sid)}", "ok", 4000)
 
-    def failed(self, sid: str, why: str, cwd: str = "") -> None:
-        """The turn ended on an error (API error, rate limit)."""
+    def failed(self, sid: str, why: str, cwd: str = "", limit: bool = False) -> None:
+        """The turn ended on an error (API error, rate limit). `limit`: the usage ran out (the keypad looks tired)."""
         with self._tail_lock:
             if t := self._tails.get(sid):
                 t.turn_over()
-        self.sessions.touch(sid, ERROR, "Error", why, cwd)
+        self.sessions.touch(sid, ERROR, USAGE_LIMIT if limit else "Error", why, cwd)
 
     # ---- the live feed: the sessions' transcripts ----
 

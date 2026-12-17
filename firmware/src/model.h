@@ -56,6 +56,8 @@ enum class Mode : uint8_t { Boot, Waiting, Home, Detail, Ota };
 struct Model {
     Mode mode;
     uint8_t brightness;
+    uint8_t face;             // index into the faces (faces/face.cpp)
+    bool sound;
     bool dimmed;              // idle: backlight down; the next key only wakes it, something needing you wakes it fully
     uint32_t lastActivity;    // millis() of the last key, request or toast
     char name[25];
@@ -86,6 +88,8 @@ struct Model {
     uint32_t toastUntil;
 
     int8_t otaPct;
+
+    uint32_t demoAt, demoUntil;   // preview: the home face steps through every state (any key ends it)
 };
 
 extern Model model;

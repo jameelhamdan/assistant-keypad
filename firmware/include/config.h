@@ -45,6 +45,12 @@ constexpr int PIN_LCD_POWER = 15, PIN_LCD_BL = 38;
 constexpr int PIN_LCD_RST = 5, PIN_LCD_CS = 6, PIN_LCD_DC = 7, PIN_LCD_WR = 8, PIN_LCD_RD = 9;
 constexpr int PIN_LCD_D[8] = {39, 40, 41, 42, 45, 46, 47, 48};
 constexpr int PIN_BATTERY = 4;                   // ADC, 1:2 divider
+// ---- Speaker (optional) -----------------------------------------------------------------
+// A passive piezo buzzer or a small 8-32 ohm speaker: GPIO10 -> (100 ohm resistor for a speaker) -> + , - -> GND.
+// Set to -1 to build without one.
+constexpr int PIN_SPEAKER = 10;
+constexpr uint8_t SPEAKER_DUTY = 96;    // 0-255 of the PWM high time: the volume (128 is loudest)
+
 constexpr int16_t SCREEN_W = 320, SCREEN_H = 170;
 
 // ---- Timing (ms) ------------------------------------------------------------------

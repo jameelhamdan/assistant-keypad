@@ -36,10 +36,11 @@ later frames = AES-256-GCM(k_dir, nonce = 4 zero bytes || u64 BE counter, plaint
 ```json
 {"t":"hello","v":5,"host":"MacBook","time":1727712000}
 {"t":"ping"}
-{"t":"settings","brightness":80,"name":"Desk keypad"}
+{"t":"settings","brightness":80,"name":"Desk keypad","face":0,"sound":true}   face: 0 spark, 1 blob, 2 clawd, 3 vocaloid; both optional
 {"t":"status","sessions":[{"id":"abc12345","slot":0,"project":"api","name":"Fix tests","state":"tool","title":"Running",
  "detail":"pytest","since":42,"ago":1,"mode":"acceptEdits","sub":2,"bg":1}],"sel":"abc12345"}
 {"t":"feed","sid":"abc12345","full":[{"k":"u","t":"fix the tests"},{"k":"c","t":"Running the tests first."},{"k":"t","t":"Bash(pytest)"}]}
+{"t":"demo","ms":40000}                                  the home face steps through every state (preview; a key ends it)
 {"t":"toast","text":"Claude finished: api","level":"ok","ms":4000}
 {"t":"provision","ssid":"Home","pass":"...","host":"h-5c1e2a9b","key":"<64 hex>","name":"Desk keypad"}   USB only
 {"t":"unpair"}                                           USB: forget every host and the Wi-Fi; over Wi-Fi: forget this host only

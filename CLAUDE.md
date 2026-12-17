@@ -45,6 +45,7 @@ Where things live (host/keypad/):
 Where things live (firmware/src/):
 - main.cpp: setup/loop. app.cpp: protocol handling + key logic. ui.cpp: all rendering (320x170), animated state icons. model.h: state the UI reads.
 - link.cpp: USB CDC + Wi-Fi/mDNS/AES-GCM. crypto.cpp: HKDF/AES-GCM. store.cpp: NVS settings. ota.cpp: firmware update. input.cpp: keys/knob. power.cpp: battery. mem.h: PSRAM alloc.
+- faces/: home icon animations, one file per face (face.h: FaceFrame/FaceDef, helpers faceSpark, PixelGrid sprites; face.cpp: the list, order = host config.FACES). sound.cpp: speaker chimes (PIN_SPEAKER).
 - text/text.cpp: pure wrap/glyph helpers (native-testable). include/config.h: pins, PROTOCOL_VERSION.
 
 Tests:

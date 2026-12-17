@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "faces/face.h"
 #include "text/text.h"
 
 namespace {
@@ -25,9 +26,6 @@ Arduino_Canvas *cv = nullptr;
 bool ready = false;
 
 // ---- theme: Claude Code's terminal palette -----------------------------------------------
-constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
-    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-}
 
 struct Theme {
     uint16_t bg, text, dim, faint, claude, permission, success, error, warning, info, selBg, purple, teal;
@@ -452,23 +450,7 @@ int drawTranscript(const StatusModel &st, int16_t top, int16_t bottom, int skip)
     return total;
 }
 
-// ---- the Claude spark, animated by state ------------------------------------------------------
-constexpr float TAU = 6.2831853f;
-
-// Claude's starburst: 12 tapered rays, long and short in turn. `pulse` (0..1) makes the rays breathe
-// one after another, like the terminal spinner.
-void spark(float cx, float cy, float r, float rot, uint16_t c, float pulse = 0, float t = 0) {
-    for (int i = 0; i < 12; i++) {
-        float a = rot + i * TAU / 12;
-        float len = r * (i & 1 ? 0.6f : 1.0f) * (1 + pulse * 0.18f * sinf(t * 5 - i * 0.9f));
-        float hw = r * 0.12f;
-        float ca = cosf(a), sa = sinf(a);
-        cv->fillTriangle((int16_t)(cx - sa * hw), (int16_t)(cy + ca * hw), (int16_t)(cx + sa * hw),
-                         (int16_t)(cy - ca * hw), (int16_t)(cx + ca * len), (int16_t)(cy + sa * len), c);
-    }
-    cv->fillCircle((int16_t)cx, (int16_t)cy, (int16_t)(r * 0.2f) + 1, c);
-}
-
+// ---- the shown session's icon: a face (faces/) plus what every face shares --------------------------
 // A round badge at (x, y) with a mark inside: '!' needs you, 'v' finished, 'x' failed.
 void badge(int16_t x, int16_t y, int16_t r, uint16_t c, char mark) {
     cv->fillCircle(x, y, r, c);
@@ -490,61 +472,53 @@ void badge(int16_t x, int16_t y, int16_t r, uint16_t c, char mark) {
     }
 }
 
-// The big icon of the shown session.
-//   idle        grey, still, slowly breathing        thinking   orange, turning, rays pulsing
-//   tool        orange, faster, three dots circling  agent      blue, one subagent orbiting
-//   swarm       purple, one dot per subagent         background teal, small, a ring spreading out
-//   attention   amber, blinking, "!" badge           done       green, "✓" badge, gentle pulse
-//   error       red, still, "x" badge
-void stateIcon(const SessionInfo &x, int16_t cx, int16_t cy, float r = 30) {
-    float t = millis() / 1000.0f;
-    uint16_t c = phaseColor(x.phase);
-    int16_t bo = (int16_t)(r * 0.8f), br = (int16_t)(r / 3);   // badge offset and radius
-    switch (x.phase) {
-        case Phase::Idle:
-            spark(cx, cy, r * (0.96f + 0.04f * sinf(t * 1.6f)), 0.13f, c);
-            break;
-        case Phase::Thinking:
-            spark(cx, cy, r, t * 0.9f, c, 1, t);
-            break;
-        case Phase::Tool:
-            spark(cx, cy, r * 0.87f, t * 1.8f, c, 0.6f, t);
-            for (int i = 0; i < 3; i++) {
-                float a = -t * 3 + i * TAU / 3;
-                cv->fillCircle(cx + (int16_t)(cosf(a) * r * 1.2f), cy + (int16_t)(sinf(a) * r * 1.2f), (int16_t)(r / 10) + 1, c);
-            }
-            break;
-        case Phase::Agent:
-        case Phase::Swarm: {
-            int n = x.phase == Phase::Agent ? 1 : x.sub > 6 ? 6 : x.sub < 2 ? 2 : x.sub;
-            spark(cx, cy, r * 0.8f, t * 0.7f, c, 0.6f, t);
-            for (int i = 0; i < n; i++) {
-                float a = t * 2.2f + i * TAU / n;
-                spark(cx + cosf(a) * r * 1.15f, cy + sinf(a) * r * 0.92f, r / 5, -t * 3, c);
-            }
-            break;
-        }
-        case Phase::Background: {
-            float k = fmodf(t, 1.8f) / 1.8f;   // 0..1, a ring spreading out
-            cv->drawCircle(cx, cy, (int16_t)(r * (0.6f + k * 0.8f)), k < 0.6f ? c : T->faint);
-            spark(cx, cy, r * 0.66f, t * 0.35f, c);
-            break;
-        }
-        case Phase::Attention: {
-            bool on = ((millis() / 450) & 1) == 0;
-            spark(cx, cy, on ? r : r * 0.86f, 0.13f, on ? c : T->dim);
-            badge(cx + bo, cy - bo, br, T->warning, '!');
-            break;
-        }
-        case Phase::Done:
-            spark(cx, cy, r * (1 + 0.05f * sinf(t * 3)), 0.13f, c);
-            badge(cx + bo, cy + bo, br, T->success, 'v');
-            break;
-        case Phase::Error:
-            spark(cx, cy, r, 0.13f, c);
-            badge(cx + bo, cy + bo, br, T->error, 'x');
-            break;
+float energy(Phase p) {
+    switch (p) {
+        case Phase::Thinking: return 0.6f;
+        case Phase::Tool: return 1.0f;
+        case Phase::Agent: return 0.7f;
+        case Phase::Swarm: return 0.9f;
+        case Phase::Background: return 0.3f;
+        default: return 0;
     }
+}
+
+uint8_t curFace = 0;
+
+// The big icon of the shown session: the face draws the body in the state color; on top,
+//   tool        three dots circling          agent / swarm  one small spark per subagent orbiting
+//   background  a ring spreading out          attention      blinking, "!" badge
+//   done        "v" badge                      error          "x" badge
+void stateIcon(const SessionInfo &x, int16_t cx, int16_t cy, float r = 30) {
+    float t = millis() / 1000.0f, e = energy(x.phase);
+    uint16_t c = phaseColor(x.phase);
+    int16_t bo = (int16_t)(r * 0.95f), br = (int16_t)(r / 3);
+    int16_t bx = cx + bo, byUp = cy - bo, byDn = cy + bo;
+    const FaceDef &face = faceAt(curFace);
+    if (x.phase == Phase::Background && !face.ownMotion) {
+        float k = fmodf(t, 1.8f) / 1.8f;
+        cv->drawCircle(cx, cy, (int16_t)(r * (0.8f + k * 0.7f)), k < 0.6f ? c : T->faint);
+    }
+    if (x.phase == Phase::Attention && !face.steadyColor && ((millis() / 450) & 1)) c = T->dim;
+    face.draw({cv, (float)cx, (float)cy, r, t, e, x.phase, c, T->bg, T->text, T->faint,
+               x.phase == Phase::Error && !strncmp(x.title, "Usage limit", 11), x.sub});
+    if (x.phase == Phase::Tool && !face.ownMotion)
+        for (int i = 0; i < 3; i++) {
+            float a = -t * 3 + i * TAU / 3;
+            cv->fillCircle(cx + (int16_t)(cosf(a) * r * 1.35f), cy + (int16_t)(sinf(a) * r * 1.1f), (int16_t)(r / 12) + 1, c);
+        }
+    if ((x.phase == Phase::Agent || x.phase == Phase::Swarm) && !face.ownMotion) {
+        int n = x.phase == Phase::Agent ? 1 : x.sub > 6 ? 6 : x.sub < 2 ? 2 : x.sub;
+        for (int i = 0; i < n; i++) {
+            float a = t * 2.2f + i * TAU / n;
+            faceSpark(cv, cx + cosf(a) * r * 1.4f, cy + sinf(a) * r * 1.05f, r / 6, -t * 3, c);
+        }
+    }
+    if (face.ownMotion && r >= 40) bx = cx + (int16_t)(r * 2.1f), byUp = byDn = cy + (int16_t)(r * 0.9f);   // a full-screen face: out to the side
+    else if (face.ownMotion) bx = cx + 44, byUp = cy - 30, byDn = cy + 30;   // the card: inside the left panel
+    if (x.phase == Phase::Attention) badge(bx, byUp, br, T->warning, '!');
+    else if (x.phase == Phase::Done) badge(bx, byDn, br, T->success, 'v');
+    else if (x.phase == Phase::Error) badge(bx, byDn, br, T->error, 'x');
 }
 
 // The small icon of a session in the strip.
@@ -553,9 +527,9 @@ void miniIcon(const SessionInfo &x, int16_t cx, int16_t cy) {
     uint16_t c = phaseColor(x.phase);
     bool busy = x.phase == Phase::Thinking || x.phase == Phase::Tool || x.phase == Phase::Agent || x.phase == Phase::Swarm;
     if (x.phase == Phase::Attention && ((millis() / 450) & 1)) c = T->faint;
-    spark(cx, cy, x.phase == Phase::Done ? 6 + sinf(t * 3) * 0.6f : 6, busy ? t * 1.2f : 0.13f, c);
+    faceSpark(cv, cx, cy, x.phase == Phase::Done ? 6 + sinf(t * 3) * 0.6f : 6, busy ? t * 1.2f : 0.13f, c);
     if (x.phase == Phase::Swarm || x.phase == Phase::Agent) cv->fillCircle(cx + 7, cy - 6, 2, c);
-    if (x.phase == Phase::Background) cv->drawCircle(cx, cy, 9, T->faint);
+    if (x.phase == Phase::Background) cv->drawCircle(cx, cy, 8, T->faint);
     if (x.phase == Phase::Done) cv->fillCircle(cx + 7, cy + 6, 2, c);
     if (x.phase == Phase::Error) cv->drawLine(cx + 5, cy + 4, cx + 9, cy + 8, c);
 }
@@ -571,30 +545,29 @@ void phaseText(const SessionInfo &x, char *out, size_t n) {
         case Phase::Background: snprintf(out, n, x.bg > 1 ? "%u jobs in background" : "Background job", x.bg); break;
         case Phase::Attention: snprintf(out, n, "%s", x.title[0] ? x.title : "Needs you"); break;
         case Phase::Done: snprintf(out, n, "Finished"); break;
-        case Phase::Error: snprintf(out, n, "Error"); break;
+        case Phase::Error: snprintf(out, n, "%s", !strncmp(x.title, "Usage limit", 11) ? "Usage limit" : "Error"); break;
     }
 }
 
 bool busyPhase(Phase p) { return p == Phase::Thinking || p == Phase::Tool || p == Phase::Agent || p == Phase::Swarm; }
 
-// The strip along the top: every session on its key, the shown one underlined.
+// The strip along the top: the sessions in key order, packed to the left, each with its key number;
+// the shown one underlined.
 void drawStrip(const Model &m) {
     const StatusModel &st = m.status;
     uint32_t now = millis();
+    int16_t x = X0;
     for (int slot = 0; slot < MAX_SESSIONS; slot++) {
-        int16_t x = X0 + slot * 30;
-        const SessionInfo *s = nullptr;
         int idx = -1;
-        for (uint8_t i = 0; i < st.n; i++) if (st.s[i].slot == slot) { s = &st.s[i]; idx = i; }
+        for (uint8_t i = 0; i < st.n; i++) if (st.s[i].slot == slot) idx = i;
+        if (idx < 0) continue;
+        const SessionInfo &s = st.s[idx];
         char num[2] = {(char)('1' + slot), 0};
-        text(SMALL, x, 6, num, idx == m.view && s ? T->text : T->faint);
-        if (!s) {
-            cv->fillCircle(x + 17, 11, 1, T->faint);
-            continue;
-        }
-        if (now - s->activeAt < 1500 && idx != m.view) cv->drawCircle(x + 17, 11, 10, T->faint);   // just did something
-        miniIcon(*s, x + 17, 11);
-        if (idx == m.view) cv->fillRect(x + 1, 23, 27, 2, phaseColor(s->phase));
+        text(SMALL, x, 6, num, idx == m.view ? T->text : T->dim);
+        if (now - s.activeAt < 1500 && idx != m.view) cv->drawCircle(x + 14, 11, 9, T->faint);   // just did something
+        miniIcon(s, x + 14, 11);
+        if (idx == m.view) cv->fillRect(x, 23, 25, 2, phaseColor(s.phase));
+        x += 32;
     }
     indicators(m, 3);
     rule(26, T->faint);
@@ -605,7 +578,7 @@ void drawHome(Model &m) {
     drawStrip(m);
     const SessionInfo *s = m.view >= 0 && m.view < st.n ? &st.s[m.view] : nullptr;
     if (!s) {
-        spark(58, 88, 28, 0.13f, T->faint);
+        faceSpark(cv, 58, 88, 28, 0.13f, T->faint);
         text(MONO, 118, 64, "No Claude Code", T->text, true);
         text(MONO, 118, 82, "sessions", T->text, true);
         text(SMALL, 118, 106, "start claude in a project", T->dim);
@@ -652,11 +625,32 @@ void drawHome(Model &m) {
 
 // The default face: the shown session's icon fills the screen; a line of dots (one per key) along the top
 // says how the others are doing, and one line at the bottom names it.
+// The preview (a "demo" message): every state in turn, then tired (out of usage), 4 s each.
+bool demoActive(const Model &m) { return m.demoUntil && (int32_t)(millis() - m.demoUntil) < 0; }
+
+SessionInfo demoSession(const Model &m, const SessionInfo *real) {
+    SessionInfo x = real ? *real : SessionInfo{};
+    if (!real) strlcpy(x.project, "preview", sizeof(x.project));
+    constexpr int N = sizeof(PHASE_WORDS) / sizeof(PHASE_WORDS[0]) + 1;
+    int i = (int)((millis() - m.demoAt) / 4000) % N;
+    x.phase = i < N - 1 ? (Phase)i : Phase::Error;
+    strlcpy(x.title, i == N - 1 ? "Usage limit" : "Preview", sizeof(x.title));
+    x.sub = 3;
+    x.bg = 2;
+    x.activeAt = millis();
+    return x;
+}
+
 void drawIconFace(Model &m) {
     const StatusModel &st = m.status;
     const SessionInfo *s = m.view >= 0 && m.view < st.n ? &st.s[m.view] : nullptr;
+    SessionInfo demo;
+    if (demoActive(m)) {
+        demo = demoSession(m, s);
+        s = &demo;
+    }
     if (!s) {
-        spark(160, 78, 48, 0.13f, T->faint);
+        faceSpark(cv, 160, 78, 48, 0.13f, T->faint);
         drawLine(SMALL, 0, 150, 320, "no Claude Code sessions", 23, T->dim, 'C');
         return;
     }
@@ -665,9 +659,11 @@ void drawIconFace(Model &m) {
     if (now - m.switchedAt < FLASH_MS && ((now - m.switchedAt) / 120) % 2 == 0)   // just came to the front
         cv->drawRoundRect(1, 1, 318, 168, 10, c);
     stateIcon(*s, 160, 76, 52);
-    for (uint8_t i = 0; i < st.n; i++) {   // the other sessions, on their keys
+    for (uint8_t i = 0; i < st.n; i++) {   // every session, in key order, packed to the left
         const SessionInfo &o = st.s[i];
-        int16_t x = 8 + o.slot * 10, y = 8;
+        int rank = 0;
+        for (uint8_t j = 0; j < st.n; j++) rank += st.s[j].slot < o.slot;
+        int16_t x = 8 + rank * 10, y = 8;
         bool blink = o.phase == Phase::Attention && ((now / 450) & 1);
         if ((int8_t)i == m.view) cv->drawCircle(x, y, 4, phaseColor(o.phase));
         else if (o.phase != Phase::Idle) cv->fillCircle(x, y, 3, blink ? T->faint : phaseColor(o.phase));
@@ -766,8 +762,10 @@ Phase uiPhase(const char *s) {
 
 bool uiAnimating(const Model &m) {
     if (m.mode == Mode::Boot || m.mode == Mode::Waiting || m.mode == Mode::Ota) return true;
+    if (m.mode == Mode::Home && demoActive(m)) return true;
     if (m.mode != Mode::Home || m.status.n == 0 || m.dimmed) return false;
     if (millis() - m.switchedAt < FLASH_MS) return true;
+    if (faceAt(m.face).ownMotion) return true;   // a face that is always moving (idle too)
     for (uint8_t i = 0; i < m.status.n; i++)   // anything moving on screen: the big icon, the strip
         if (m.status.s[i].phase != Phase::Idle || millis() - m.status.s[i].activeAt < 2000) return true;
     return false;
@@ -775,6 +773,7 @@ bool uiAnimating(const Model &m) {
 
 void uiRender(Model &m) {
     if (!ready) return;
+    curFace = m.face;
     cv->fillScreen(T->bg);
     switch (m.mode) {
         case Mode::Boot: drawBoot(); break;

@@ -43,11 +43,18 @@ WifiStatus linkWifi() { return {WifiState::Up, "192.168.1.40", -52}; }
 void storeLoad(Stored &s) {
     memset(&s, 0, sizeof s);
     s.brightness = 80;
+    s.sound = true;
     strcpy(s.name, "Sim keypad");
     uint8_t key[32] = {};
     storeSetHost(s, "h-sim", key);   // a paired keypad
 }
 void storeSave(const Stored &) {}
+
+#include "sound.h"
+void soundBegin() {}
+void soundPlay(Chime c) { printf("SOUND %d\n", (int)c); fflush(stdout); }
+void soundPoll() {}
+void soundMute(bool) {}
 
 bool otaBegin(size_t, const char *, const char **) { return false; }
 bool otaWrite(size_t, const char *, const char **) { return false; }

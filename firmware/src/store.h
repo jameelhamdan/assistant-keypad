@@ -20,6 +20,8 @@ struct Stored {
     bool paired;         // nHosts > 0
     char name[25];
     uint8_t brightness;  // 5..100
+    uint8_t face;        // home icon theme (Face)
+    bool sound;          // chimes on the speaker
 };
 
 void storeLoad(Stored &s);

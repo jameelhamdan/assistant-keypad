@@ -275,6 +275,13 @@ class Tray:
         prog = prog if prog is not None and 0 <= prog < 100 else None
         sub = [
             Item("Rename…", self.act(lambda: self.rename(dev_id, name), True)),
+            Item("Animation", Menu(*[
+                Item(label, self.act(lambda f=i: call("PATCH", f"/devices/{dev_id}", {"face": f})),
+                     checked=lambda _, f=i: d.get("face", 0) == f, radio=True)
+                for i, label in enumerate(config.FACES)])),
+            Item("Preview animations", self.act(lambda: call("POST", f"/devices/{dev_id}/demo", {})), enabled=bool(k)),
+            Item("Sound", self.act(lambda: call("PATCH", f"/devices/{dev_id}", {"sound": not d.get("sound", True)})),
+                 checked=lambda _: bool(d.get("sound", True))),
             Item("Change Wi-Fi…" if d.get("paired") else "Set up Wi-Fi…", self.act(self.add_keypad, True),
                  enabled=bool(k and k["link"] == "usb")),
             Item(f"Updating… {prog}%" if prog is not None else "Update firmware",
