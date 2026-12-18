@@ -1,7 +1,7 @@
-"""Claude Code hooks. They never decide anything: every hook answers {} at once
-("no decision"), and Claude Code does exactly what it would do without the keypad.
-They only tell the agent where each session is in its turn; the transcript
-(core/transcript.py) fills in tools, subagents and background work."""
+"""Claude Code hooks. They tell the agent where each session is in its turn; the
+transcript (core/transcript.py) fills in tools, subagents and background work.
+Every hook answers {} at once ("no decision"), except PermissionRequest: it waits
+for yes / no on the keypad (Agent.decide) and falls back to {} (the terminal asks)."""
 
 from __future__ import annotations
 
@@ -30,12 +30,12 @@ class Hooks:
 
     def hook(self, ctx: Ctx, event: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            self._hook(event, payload or {})
+            return self._hook(ctx, event, payload or {}) or {}
         except Exception:
             self.a.log.exception("hook handler failed (%s)", event)
         return {}
 
-    def _hook(self, event: str, p: dict[str, Any]) -> None:
+    def _hook(self, ctx: Ctx, event: str, p: dict[str, Any]) -> dict[str, Any] | None:
         a = self.a
         sid = clip(s(p, "session_id"), 64) or "unknown"
         cwd = s(p, "cwd")
@@ -66,7 +66,7 @@ class Hooks:
         elif event == "PermissionRequest" and tool != "AskUserQuestion":
             agent = s(p, "agent_type")
             what = f"{tool_name(tool)}: {summarize(tool, inp)}"
-            a.attention(sid, "Permission", clip(redact(f"[{agent}] {what}" if agent else what), 160), cwd)
+            return a.decide(ctx, sid, "Permission", clip(redact(f"[{agent}] {what}" if agent else what), 160), cwd)
         elif event == "Notification" and s(p, "notification_type") in ATTENTION_NOTICES:
             a.attention(sid, "Needs you", clip(redact(s(p, "message")), 160), cwd)
         elif event == "Stop":
@@ -75,4 +75,5 @@ class Hooks:
         elif event == "StopFailure":
             why = s(p, "error") or s(p, "error_type")
             a.failed(sid, clip(redact(why), 160), cwd, limit=is_usage_limit(s(p, "error_type"), why))
+        return None
 

@@ -24,6 +24,8 @@ struct SessionInfo {
     uint8_t sub, bg;      // subagents and background jobs running
     uint32_t startedAt;   // millis() estimate from `since`
     uint32_t activeAt;    // millis() estimate of its latest activity, from `ago`
+    char ask[9];          // a permission request the keypad may answer (7 yes, 5 no); "" = none
+    uint32_t askAt;       // millis() when that request arrived (keys are ignored for a moment)
 };
 
 // One entry of the mirrored transcript, drawn like the terminal:

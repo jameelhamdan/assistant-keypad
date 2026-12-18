@@ -24,13 +24,13 @@ Rules:
 - The hook command imports only stdlib, keypad.ipc and keypad.dirs.
 - Protocol changes that only add fields/messages keep `v`. Anything else bumps PROTOCOL_VERSION (config.h) and proto.VERSION.
 - Session states are the words in core/sessions.py PHASES; ui.cpp (its "states" section) must use no others.
-- Hooks never decide: every hook returns {} at once. The keypad never sends input to Claude Code.
+- Hooks return {} at once, except PermissionRequest: it waits for 7 allow / 5 deny on the keypad (Agent.decide) and falls back to {} (terminal asks). The keypad never types into Claude Code.
 - The PC focus changes only on a key press (keypad or tray), never by itself.
 
 Where things live (host/keypad/):
 - __main__.py, cli.py: entry point and commands (tray, agent, install, status).
 - agent_cmd.py: agent process; core/agent.py ties sessions, transcripts, focus, keypads, config together.
-- core/hooks.py: Claude Code hooks mark turns (prompt, request, finished); always {}. hook.py is the hook shim and must stay stdlib-only; on SessionStart it sends a locator (parent processes, tty, terminal env).
+- core/hooks.py: Claude Code hooks mark turns (prompt, request, finished); {} except PermissionRequest (keypad yes / no). hook.py is the hook shim and must stay stdlib-only; on SessionStart it sends a locator (parent processes, tty, terminal env).
 - core/sessions.py: session registry, PHASES, key slots, which session is shown. core/transcript.py: follows session JSONL (also counts open tools, subagents, background jobs). core/markdown.py: Markdown for the screen. core/text.py: redaction, clipping, tool summaries.
 - focus/: bring a session's terminal to the front (win.py: window + Windows Terminal tab via UI Automation; mac.py: Terminal/iTerm2 by tty, tmux). core/stats.py: health counters for `keypad status`.
 - device/hub.py: finds/connects/supervises keypads. device/pairing.py: USB setup (scan only during setup, provision). device/links.py: USB serial + Wi-Fi transports. device/discovery.py: mDNS.

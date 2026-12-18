@@ -213,8 +213,7 @@ def test_a_session_asking_comes_to_the_front_and_a_key_brings_its_tab_up(rig):
     r.agent.hook(Ctx(), "SessionStart", dict(b))
     r.agent.hook(Ctx(), "UserPromptSubmit", {**a, "prompt": "go"})
     settle(r)
-    out = r.agent.hook(Ctx(), "PermissionRequest", {**b, "tool_name": "Bash", "tool_input": {"command": "ls"}})
-    assert out == {}, "the keypad never decides"
+    r.hook_async("perm", "PermissionRequest", {**b, "tool_name": "Bash", "tool_input": {"command": "ls"}})
     settle(r)
     st = [m for m in r.kp.sent if m["t"] == "status"][-1]
     assert st["sel"] == "bbbbbbbb" and st["sessions"][[x["id"] for x in st["sessions"]].index("bbbbbbbb")]["state"] == "attention"
@@ -224,6 +223,18 @@ def test_a_session_asking_comes_to_the_front_and_a_key_brings_its_tab_up(rig):
     while not r.agent.focuser.asked and time.time() < deadline:
         time.sleep(0.02)
     assert r.agent.focuser.asked == [{"chain": [[22, "wt.exe"]]}]
+    r.kp.key(5)  # no
+    assert r.result("perm")["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+
+
+def test_a_permission_request_is_allowed_with_key_7(rig):
+    r = rig()
+    r.hook_async("perm", "PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "npm test"}})
+    settle(r, 1000)
+    r.kp.shot("permission")
+    r.kp.key(7)
+    assert r.result("perm") == {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                                       "decision": {"behavior": "allow"}}}
 
 
 def test_a_number_key_shows_that_session_and_again_brings_it_up(rig):

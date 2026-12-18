@@ -29,6 +29,10 @@ POLL_EVERY = 0.3  # s between looks at the sessions' transcripts
 FRONT_EVERY = 1.0  # s between looks at which terminal is in front (only while a session waits to be seen)
 LOCATE_EVERY = 20.0  # s between looks for the Claude Code process of sessions whose terminal is not known
 DISCOVER_WITHIN = 900  # s: transcripts touched this recently belong to sessions already running when the agent starts
+DECIDE_TIMEOUT = 600  # s a permission request waits for yes / no on the keypad before the terminal asks
+ASK_TICK = 0.2  # s between looks while a permission request waits
+HANDBACK_GRACE = 2.0  # s after a request starts in which PC input does not hand it back to the terminal
+DENY_MESSAGE = "The user denied this from the hardware keypad."
 
 
 class Agent:
@@ -49,9 +53,12 @@ class Agent:
         self._unreadable: set[str] = set()  # sessions whose transcript could not be understood (logged once)
         self._tail_lock = threading.Lock()
         self.focuser = focus  # replaced in tests
+        self._asks: dict[str, tuple[str, threading.Event, list[bool]]] = {}  # sid -> (ask id, answered, [yes])
+        self._ask_lock = threading.Lock()
+        self._ask_n = 0
 
     def hook(self, ctx: Ctx, event: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Claude Code's hook: always {} (no decision); it only updates the sessions."""
+        """Claude Code's hook: {} (no decision), except a permission request answered on the keypad."""
         t0 = time.monotonic()
         try:
             return self._hooks.hook(ctx, event, payload)
@@ -104,6 +111,74 @@ class Agent:
         """Claude Code waits for you in this session (a permission prompt or a question)."""
         self.sync(sid)
         self.sessions.touch(sid, ATTENTION, title, detail, cwd)
+
+    def decide(self, ctx: Ctx, sid: str, title: str, detail: str, cwd: str = "") -> dict[str, Any]:
+        """A permission request: shown on the keypads with yes / no, and held until a key answers it.
+        {} (the terminal asks, as without the keypad) when no keypad is connected, when Claude Code
+        gives up on the hook, when you type in that session's terminal, or after DECIDE_TIMEOUT."""
+        self.attention(sid, title, detail, cwd)
+        if not self.targets():
+            return {}
+        with self._ask_lock:
+            self._ask_n += 1
+            ask, ev, ans = str(self._ask_n), threading.Event(), []
+            self._asks[sid] = (ask, ev, ans)
+        self.sessions.set_ask(sid, ask)
+        start = time.monotonic()
+        why = "timeout"
+        try:
+            while time.monotonic() - start < DECIDE_TIMEOUT:
+                if ev.wait(ASK_TICK):
+                    why = "answered"
+                    break
+                x = self.sessions.get(sid)
+                if ctx.done() or x is None or x.state != ATTENTION:
+                    why = "gone"
+                    break
+                if not self.targets():
+                    why = "no keypad"
+                    break
+                if self._typing_in(x, time.monotonic() - start):
+                    why = "answered at the PC"
+                    break
+        finally:
+            with self._ask_lock:
+                if self._asks.get(sid, (None,))[0] == ask:
+                    del self._asks[sid]
+            self.sessions.set_ask(sid, "")
+        if not ans:
+            self.log.info("permission left to the terminal (%s)", why)
+            return {}
+        yes = ans[0]
+        self.log.info("permission %s on the keypad: %s", "allowed" if yes else "denied", detail)
+        self.sessions.touch(sid, THINKING, "Allowed" if yes else "Denied", detail)
+        decision: dict[str, Any] = {"behavior": "allow"} if yes else {"behavior": "deny", "message": DENY_MESSAGE}
+        return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}
+
+    def _typing_in(self, x: Any, waited: float) -> bool:
+        """You are at the PC, in this session's terminal: the request is answered there."""
+        if waited < HANDBACK_GRACE or not self.presence or not x.locator:
+            return False
+        idle, ok = self.presence()
+        if not ok or idle >= waited - HANDBACK_GRACE:
+            return False
+        try:
+            return bool(self.focuser.showing(x.locator, self.focuser.front()))
+        except Exception:
+            return False
+
+    def answer(self, sid: str, ask: str, yes: bool) -> bool:
+        """The keypad answered a permission request. False if it is no longer waiting."""
+        x = self.sessions.find(sid)
+        if x is None:
+            return False
+        with self._ask_lock:
+            cur = self._asks.get(x.id)
+            if cur is None or cur[0] != ask:
+                return False
+            cur[2].append(yes)
+            cur[1].set()
+        return True
 
     def finished(self, sid: str, last: str, cwd: str = "") -> None:
         """Claude finished its turn."""
@@ -337,6 +412,9 @@ class Agent:
                 self.sessions.seen(x.id)
         elif t == "act":
             self.quick_action(c, str(m.get("a", "")))
+        elif t == "answer":
+            if not self.answer(sid, str(m.get("ask", "")), m.get("yes") is True):
+                self.toast("That request is no longer waiting", "warn", 2000)
 
     def quick_action(self, c: Conn, name: str) -> None:
         """Brightness and the finished alert."""

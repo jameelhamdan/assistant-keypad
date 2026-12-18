@@ -74,6 +74,40 @@ def test_a_number_key_shows_that_session_and_again_brings_it_to_the_front(kp):
     assert sent(kp, "focus")[-1]["sid"] == "cccc0003"
 
 
+def test_a_permission_request_is_answered_7_yes_5_no(kp):
+    kp.key(3)  # the session asking
+    kp.wait(1000)
+    kp.key(7)
+    assert sent(kp, "answer") == [{"t": "answer", "sid": "cccc0003", "ask": "7", "yes": True}]
+    assert not sent(kp, "session")[1:], "7 answered, it did not switch to the session on key 7"
+    kp.msg(sc.status(sel="cccc0003"))  # the host still asks (a new id would be a new request)
+    kp.msg(sc.status(sel="cccc0003", sessions=[dict(x, ask="8") if x["id"] == "cccc0003" else x for x in sc.SESSIONS]))
+    kp.wait(1000)
+    kp.key(5)
+    assert sent(kp, "answer")[-1] == {"t": "answer", "sid": "cccc0003", "ask": "8", "yes": False}
+
+
+def test_a_permission_request_takes_no_answer_the_moment_it_appears(kp):
+    kp.key(3)
+    kp.wait(1000)
+    kp.msg(sc.status(sel="cccc0003", sessions=[dict(x, ask="9") if x["id"] == "cccc0003" else x for x in sc.SESSIONS]))
+    kp.key(7)  # a press meant for something else as the request arrives
+    assert not sent(kp, "answer")
+    kp.wait(1000)
+    kp.key(7)
+    assert sent(kp, "answer")[-1]["ask"] == "9"
+
+
+def test_a_permission_request_shows_its_answer_keys(kp):
+    kp.msg(sc.one("attention", title="Permission", detail="Bash: npm test"))
+    kp.wait(1000)
+    plain = kp.image()
+    kp.msg(sc.one("attention", title="Permission", detail="Bash: npm test", ask="1"))
+    kp.wait(1000)
+    asking = kp.image()
+    assert asking.crop((0, 118, 320, 146)).tobytes() != plain.crop((0, 118, 320, 146)).tobytes()
+
+
 def test_a_key_without_a_session_does_nothing(kp):
     kp.key(5)  # slot 5 is empty in the scenario
     assert not kp.tx

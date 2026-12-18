@@ -1,6 +1,6 @@
 // App logic: host messages -> model, key presses -> host messages. The keypad
-// never answers anything for Claude Code: it shows sessions and asks the host
-// to bring one's terminal to the front.
+// shows sessions, asks the host to bring one's terminal to the front, and answers
+// a permission request yes (7) or no (5) when the host offers one.
 #include "app.h"
 
 #include <Arduino.h>
@@ -159,10 +159,14 @@ void applyStatus(JsonDocument &doc) {
     strlcpy(prevSel, st.sel, sizeof(prevSel));
     bool wasWaiting[MAX_SESSIONS] = {};
     char wasId[MAX_SESSIONS][9];
+    char wasAsk[MAX_SESSIONS][9];
+    uint32_t wasAskAt[MAX_SESSIONS];
     uint8_t wasN = st.n;
     for (uint8_t i = 0; i < wasN; i++) {
         wasWaiting[i] = needsYou(st.s[i].phase);
         strlcpy(wasId[i], st.s[i].id, sizeof(wasId[i]));
+        strlcpy(wasAsk[i], st.s[i].ask, sizeof(wasAsk[i]));
+        wasAskAt[i] = st.s[i].askAt;
     }
     st.n = 0;
     uint32_t now = millis();
@@ -183,6 +187,10 @@ void applyStatus(JsonDocument &doc) {
         x.bg = (uint8_t)clampInt(s["bg"] | 0, 0, 99);
         x.startedAt = now - (uint32_t)(s["since"] | 0) * 1000u;
         x.activeAt = now - (uint32_t)(s["ago"] | 0) * 1000u;
+        strlcpy(x.ask, s["ask"] | "", sizeof(x.ask));
+        x.askAt = now;
+        for (uint8_t i = 0; i < wasN; i++)   // the same request as before keeps its arrival time
+            if (x.ask[0] && !strcmp(wasId[i], x.id) && !strcmp(wasAsk[i], x.ask)) x.askAt = wasAskAt[i];
         if (needsYou(x.phase)) {
             bool before = false;
             for (uint8_t i = 0; i < wasN; i++) if (!strcmp(wasId[i], x.id)) before = wasWaiting[i];
@@ -414,6 +422,11 @@ void sendAct(const char *name) {
     sendHost(d);
 }
 
+SessionInfo *shownMut() {
+    StatusModel &st = model.status;
+    return model.view >= 0 && model.view < st.n ? &st.s[model.view] : nullptr;
+}
+
 const SessionInfo *shown() {
     const StatusModel &st = model.status;
     return model.view >= 0 && model.view < st.n ? &st.s[model.view] : nullptr;
@@ -469,7 +482,27 @@ void step(int d) {
     }
 }
 
+// The shown session's permission request, answered: 7 yes, 5 no. True if the key was taken.
+bool askKey(uint8_t key) {
+    SessionInfo *x = shownMut();
+    if (!x || !x->ask[0] || x->phase != Phase::Attention || (key != KEY_ENTER && key != KEY_ESC)) return false;
+    uint32_t now = millis();
+    if (now - x->askAt < ASK_GUARD_MS || now - model.switchedAt < ASK_GUARD_MS) return true;   // too soon: not a decision
+    bool yes = key == KEY_ENTER;
+    JsonDocument d;
+    d["t"] = "answer";
+    d["sid"] = x->id;
+    d["ask"] = x->ask;
+    d["yes"] = yes;
+    sendHost(d);
+    x->ask[0] = '\0';   // answered: the host's next status says what happened
+    note(yes ? "Allowed: %s" : "Denied: %s", label(*x));
+    soundPlay(Chime::Click);
+    return true;
+}
+
 void homeKey(uint8_t key) {
+    if (askKey(key)) return;
     if (key == KEY_UP || key == KEY_DOWN) {
         step(key == KEY_UP ? -1 : 1);
     } else if (key >= 1 && key <= 8) {

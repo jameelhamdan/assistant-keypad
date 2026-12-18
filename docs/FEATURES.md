@@ -19,7 +19,7 @@ Everything Keypad does today. **Status** says how far each feature has been chec
 
 | Feature | What it does | Status |
 |---|---|---|
-| Hooks that never decide | SessionStart/End, UserPromptSubmit, PreToolUse (AskUserQuestion only), PermissionRequest, Notification, Stop, StopFailure: each reports and answers `{}` at once | Test, HW (installed) |
+| Hooks; permission yes / no on the keypad | SessionStart/End, UserPromptSubmit, PreToolUse (AskUserQuestion only), Notification, Stop, StopFailure report and answer `{}` at once; PermissionRequest waits for 7 allow / 5 deny on the keypad, else `{}` (the terminal asks) | Test, HW (installed) |
 | Tools, subagents, background jobs | Read from the session's transcript: the running tool, open Task/Agent calls, `run_in_background` jobs until their notification | Test |
 | Finished until seen | A finished turn stays marked until its terminal tab is in front on the PC; finishing in the tab you look at is never flagged | Test |
 | Transcript privacy | Tool output and file contents are not read into the feed; secrets in prompts are redacted | Test |

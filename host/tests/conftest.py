@@ -37,6 +37,19 @@ class Env:
         p.setdefault("cwd", "/work/money-mind")
         return self.a.hook(Ctx(), event, p)
 
+    def hook_bg(self, event, p):
+        """A hook that may wait (a permission request with a keypad connected): runs in a thread.
+        Returns a function that waits for its answer."""
+        out = []
+        t = threading.Thread(target=lambda: out.append(self.hook(event, p)), daemon=True)
+        t.start()
+
+        def result(timeout=5.0):
+            t.join(timeout)
+            assert out, f"{event}: the hook never returned"
+            return out[0]
+        return result
+
     def close(self):
         self.stop.set()
         if self.fake:

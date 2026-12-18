@@ -108,7 +108,14 @@ class Tray:
         self.cfg: dict[str, Any] = {}
         self.ok = False  # the agent answered the last poll
         self.updating: dict[str, str] = {}  # keypads this tray started a firmware update on -> their names
-        self.claude_ok = claudecfg.check(self.bin).installed
+        st = claudecfg.check(self.bin)
+        if st.old:  # our hooks from an older install (shorter timeouts): bring them up to date
+            try:
+                claudecfg.install(self.bin)
+                st = claudecfg.check(self.bin)
+            except (OSError, RuntimeError):
+                pass
+        self.claude_ok = st.installed
         self.login = service.installed()
         self.quitting = False
         self.updater = updater.Updater(
@@ -327,8 +334,8 @@ class Tray:
         if claudecfg.check(self.bin).installed:
             dialog.notify("Keypad is running", how)
         elif dialog.confirm("Welcome to Keypad", "Connect Claude Code to the keypad?\n\nThis adds Keypad's hooks "
-                            "to ~/.claude (your settings file is backed up first). They only report what each session is "
-                            f"doing; they never answer anything.\n\n{how}", "Connect", "Not now"):
+                            "to ~/.claude (your settings file is backed up first). They report what each session is "
+                            f"doing, and let you allow or deny a permission request from the keypad.\n\n{how}", "Connect", "Not now"):
             self._install_claude()
 
     def _install_claude(self) -> None:

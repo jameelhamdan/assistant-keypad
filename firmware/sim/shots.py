@@ -21,6 +21,7 @@ with Sim() as kp:
     kp.msg(sc.status()); kp.wait(1000); tiles.append(("six sessions: tool shown", kp.image()))
     kp.hold(0, 800); kp.wait(300); tiles.append(("knob hold: details card", kp.image()))
     kp.key(3); kp.wait(1000); tiles.append(("key 3: the session asking", kp.image()))
+    kp.hold(0, 800); kp.hold(0, 800); kp.wait(1000); tiles.append(("the session asking: 7 allow, 5 deny", kp.image()))
     kp.turn(1); kp.wait(1000); tiles.append(("knob: next session", kp.image()))
     kp.msg(sc.status()); kp.msg(sc.feed()); kp.wait(1000)
     kp.hold(0, 800); kp.wait(300); tiles.append(("knob hold again: transcript", kp.image()))

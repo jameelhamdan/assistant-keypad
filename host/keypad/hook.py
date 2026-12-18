@@ -1,5 +1,6 @@
-"""The Claude Code command hook. It must never fail and never make Claude Code
-wait: whatever happens, it prints `{}` (no decision) and exits 0.
+"""The Claude Code command hook. It must never fail: whatever happens, it prints a
+JSON object and exits 0. `{}` (no decision) at once, except PermissionRequest, which
+waits for yes / no on the keypad and prints the agent's decision.
 
 Standard library only (plus keypad.ipc and keypad.dirs): it starts on every
 prompt, permission request, question and stop, so it must start quickly."""
@@ -11,6 +12,7 @@ import os
 import sys
 
 QUICK_TIMEOUT = 5  # never let a stuck agent stall Claude Code
+DECIDE_TIMEOUT = 620  # a permission request waits for the keypad (the agent gives up after 600 s)
 ANCESTORS = 12  # how far up the process tree the terminal is looked for
 ENV_HINTS = ("TERM_PROGRAM", "WT_SESSION", "ITERM_SESSION_ID", "TMUX", "TMUX_PANE", "TERM_SESSION_ID",
              "VSCODE_GIT_IPC_HANDLE", "KITTY_WINDOW_ID", "WEZTERM_PANE")
@@ -115,6 +117,7 @@ def locator() -> dict:
 
 
 def run_hook(args: list[str]) -> int:
+    out: object = {}
     try:
         if len(args) == 1:
             event = args[0]
@@ -125,9 +128,12 @@ def run_hook(args: list[str]) -> int:
                 body = slim(payload)
                 if event == "SessionStart":
                     body["locator"] = locator()
-                ipc.request("POST", "/hook", {"event": event, "payload": body}, timeout=QUICK_TIMEOUT)
+                wait = DECIDE_TIMEOUT if event == "PermissionRequest" else QUICK_TIMEOUT
+                reply = ipc.request("POST", "/hook", {"event": event, "payload": body}, timeout=wait)
+                if event == "PermissionRequest" and isinstance(reply, dict):
+                    out = reply
     except BaseException:  # agent not running, bad input, anything: behave as if no hook existed
-        pass
-    sys.stdout.write("{}")
+        out = {}
+    sys.stdout.write(json.dumps(out))
     sys.stdout.flush()
     return 0

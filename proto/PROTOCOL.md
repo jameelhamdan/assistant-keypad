@@ -39,6 +39,7 @@ later frames = AES-256-GCM(k_dir, nonce = 4 zero bytes || u64 BE counter, plaint
 {"t":"settings","brightness":80,"name":"Desk keypad","face":0,"sound":true}   face: 0 spark, 1 blob, 2 clawd, 3 vocaloid; both optional
 {"t":"status","sessions":[{"id":"abc12345","slot":0,"project":"api","name":"Fix tests","state":"tool","title":"Running",
  "detail":"pytest","since":42,"ago":1,"mode":"acceptEdits","sub":2,"bg":1}],"sel":"abc12345"}
+                                                         "ask":"7" on an attention session: a permission request the keypad may answer
 {"t":"feed","sid":"abc12345","full":[{"k":"u","t":"fix the tests"},{"k":"c","t":"Running the tests first."},{"k":"t","t":"Bash(pytest)"}]}
 {"t":"demo","ms":40000}                                  the home face steps through every state (preview; a key ends it)
 {"t":"toast","text":"Claude finished: api","level":"ok","ms":4000}
@@ -59,9 +60,10 @@ later frames = AES-256-GCM(k_dir, nonce = 4 zero bytes || u64 BE counter, plaint
 [1] [2] [3] [4]          home: key N shows the session on key N; the same key again brings its terminal to the front
 [5] [6] [7] [8]          knob: turn = previous / next session, press = bring the shown session to the front, hold = transcript
                          transcript: knob scrolls, 5 back, 7 bring to front, 1 brightness, 8 finished alert
+                         permission request (shown session has `ask`): 7 allow, 5 deny
 ```
 
-Nothing on the keypad answers Claude Code: there are no decision screens. Showing a session sends `session`; bringing it to the front sends `focus`; the host brings that session's terminal window (and tab, where the terminal allows it) to the front, and says so with a toast if it cannot.
+A permission request with `ask` shows [7 Allow] [5 Deny]; the key sends `answer` with that `ask` id (keys within 0.7 s of it appearing are ignored). The host holds Claude Code's PermissionRequest hook until then, and lets the terminal ask instead when no keypad is connected, when you type in that session's terminal while it is in front, when the session moves on, or after 600 s. Showing a session sends `session`; bringing it to the front sends `focus`; the host brings that session's terminal window (and tab, where the terminal allows it) to the front, and says so with a toast if it cannot.
 
 ## Device → host
 
@@ -72,6 +74,7 @@ Nothing on the keypad answers Claude Code: there are no decision screens. Showin
 {"t":"session","sid":"9f0e1d2c"}               show this session (and hold it for a while)
 {"t":"focus","sid":"9f0e1d2c"}                 bring its terminal to the front
 {"t":"seen","sid":"9f0e1d2c"}                  it has been looked at (a finished turn no longer waits)
+{"t":"answer","sid":"9f0e1d2c","ask":"7","yes":true}  allow (true) or deny (false) the permission request `ask`
 {"t":"act","a":"bright"}                       "bright" (step the brightness) or "alert" (finished toast on/off)
 {"t":"provisioned","ok":true}                  USB only
 {"t":"ota","off":2048}                         ack per chunk; "ok":false,"err" on failure; "ok":true|false after ota_end
@@ -89,5 +92,5 @@ Nothing on the keypad answers Claude Code: there are no decision screens. Showin
 ## Safety rules
 
 - **No acks.** TCP plus counters: frames arrive once, in order, or the link ends. A frame leaves in one write; if the write is cut short the session ends.
-- **Nothing is decided on the keypad.** Every hook answers "no decision" at once; Claude Code asks in the terminal as it always does. The keypad only shows sessions and asks for a terminal to come to the front.
+- **Only a key decides.** Every hook answers "no decision" at once except PermissionRequest, which waits for a yes / no key on the keypad and otherwise falls back to the terminal's own prompt. The keypad never types into Claude Code.
 - **The PC never changes focus by itself.** Only a key on the keypad (or the tray menu) brings a terminal to the front.

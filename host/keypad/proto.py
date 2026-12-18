@@ -27,7 +27,7 @@ class Refusal(StrEnum):
     BAD_NONCE = "bad_nonce"
 
 
-DEVICE_TYPES = {"hello", "pong", "session", "focus", "seen", "act", "provisioned", "ota"}
+DEVICE_TYPES = {"hello", "pong", "session", "focus", "seen", "act", "answer", "provisioned", "ota"}
 
 
 # Text buffers on the keypad (firmware/src/model.h), in bytes without the NUL.

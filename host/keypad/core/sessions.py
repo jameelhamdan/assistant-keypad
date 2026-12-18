@@ -52,6 +52,7 @@ class Session:
     mode: str = ""  # Claude Code's permission mode (default, acceptEdits, plan, auto, dontAsk, bypassPermissions; "" = not seen yet)
     locator: dict[str, Any] = field(default_factory=dict)  # how to find its terminal (focus/), from the SessionStart hook
     log: list[dict[str, str]] = field(default_factory=list)  # latest transcript lines, oldest first
+    ask: str = ""  # id of a permission request the keypad may answer yes / no ("" = none)
 
     def view(self) -> dict[str, Any]:
         d = {k: copy.copy(v) for k, v in self.__dict__.items()}
@@ -171,6 +172,15 @@ class Sessions:
                 x.unseen = False
             x.state, x.title, x.detail, x.last = state, title, detail, self.now()
             self._follow(x, before)
+        self.on_change()
+
+    def set_ask(self, sid: str, ask: str) -> None:
+        """A permission request the keypad may answer (ask id), or none ("")."""
+        with self._lock:
+            x = self._m.get(sid)
+            if x is None or x.ask == ask:
+                return
+            x.ask = ask
         self.on_change()
 
     def set_work(self, sid: str, subagents: int, bg: int) -> bool:
@@ -314,5 +324,7 @@ def wire(sessions: list[Session], now: float | None = None) -> list[dict[str, An
             d["sub"] = x.subagents
         if x.bg:
             d["bg"] = x.bg
+        if x.ask and x.state == ATTENTION:
+            d["ask"] = x.ask
         out.append(d)
     return out

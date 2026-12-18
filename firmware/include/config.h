@@ -63,6 +63,7 @@ constexpr uint32_t KNOB_FAST_MS = 45;      // ...and closer than this, 4
 constexpr uint32_t HOST_TIMEOUT_MS = 6000;
 constexpr uint32_t HANDSHAKE_MS = 5000;
 constexpr uint32_t SENT_MS = 1500;
+constexpr uint32_t ASK_GUARD_MS = 700;    // a permission request takes no yes / no this soon after it appears
 constexpr uint32_t DIM_AFTER_MS = 60000;   // no key and nothing needing you for this long: dim the screen
 constexpr uint8_t DIM_PCT = 8;              // dimmed backlight (or the set brightness, if lower)
 

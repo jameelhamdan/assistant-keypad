@@ -13,10 +13,12 @@ from typing import Any
 
 from .config import write_atomic
 
-QUICK_TIMEOUT = 10  # no hook waits for anything: each tells the agent and answers {} at once
+QUICK_TIMEOUT = 10  # hooks tell the agent and answer {} at once
+DECIDE_TIMEOUT = 630  # PermissionRequest waits for yes / no on the keypad (the agent gives up after 600 s)
 KEEP_BACKUPS = 5
 
-# event -> tool matcher. The hooks only report where a session is in its turn; nothing is decided.
+# event -> tool matcher. The hooks report where a session is in its turn; only PermissionRequest decides
+# (yes / no on the keypad).
 # PreToolUse is only for AskUserQuestion (a question waits for you).
 EVENTS = {
     "SessionStart": "", "SessionEnd": "", "UserPromptSubmit": "", "PreToolUse": "AskUserQuestion",
@@ -42,7 +44,8 @@ class Status:
     hooks: int = 0  # number of our hook entries
     expected: int = len(EVENTS)  # number we would install
     binary: str = ""  # binary the hooks should point at
-    stale: bool = False  # hooks point at another binary path
+    stale: bool = False  # hooks point at another binary path, or carry an older install's timeouts
+    old: bool = False  # our binary, with an older install's timeouts (install again to update)
     settings: str = ""
 
     @property
@@ -122,7 +125,8 @@ def install(binary: str) -> None:
     hooks = m.get("hooks") if isinstance(m.get("hooks"), dict) else {}
     _strip(hooks)
     for ev, matcher in EVENTS.items():
-        entry = {"type": "command", "command": binary, "args": ["hook", ev], "timeout": QUICK_TIMEOUT}
+        entry = {"type": "command", "command": binary, "args": ["hook", ev],
+                 "timeout": DECIDE_TIMEOUT if ev == "PermissionRequest" else QUICK_TIMEOUT}
         hooks.setdefault(ev, []).append({**({"matcher": matcher} if matcher else {}), "hooks": [entry]})
     m["hooks"] = hooks
     _drop_old_env(m)
@@ -160,6 +164,9 @@ def check(binary: str) -> Status:
             for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
                 if (cmd := _ours(h)) is not None:
                     st.hooks += 1
+                    want = DECIDE_TIMEOUT if ev == "PermissionRequest" else QUICK_TIMEOUT
                     if cmd != binary:
                         st.stale = True
+                    elif h.get("timeout") != want:
+                        st.stale = st.old = True
     return st

@@ -549,6 +549,23 @@ void phaseText(const SessionInfo &x, char *out, size_t n) {
     }
 }
 
+// A permission request the keypad may answer.
+bool asking(const SessionInfo &x) { return x.ask[0] && x.phase == Phase::Attention; }
+
+// The answer keys of a permission request, centered in [x, x + w) on the row at y: [7 Allow] [5 Deny].
+void askBar(int16_t x, int16_t w, int16_t y) {
+    const int16_t bw = 84, gap = 12, h = 20;
+    int16_t x0 = x + (w - 2 * bw - gap) / 2;
+    const struct { const char *key, *word; uint16_t c; } b[2] = {{"7", "Allow", T->success}, {"5", "Deny", T->error}};
+    for (int i = 0; i < 2; i++) {
+        int16_t bx = x0 + i * (bw + gap);
+        cv->drawRoundRect(bx, y, bw, h, 6, b[i].c);
+        cv->fillRoundRect(bx + 3, y + 3, 16, h - 6, 3, b[i].c);
+        text(MONO, bx + 7, y + 2, b[i].key, T->bg, true);
+        text(MONO, bx + 26, y + 2, b[i].word, T->text, true);
+    }
+}
+
 bool busyPhase(Phase p) { return p == Phase::Thinking || p == Phase::Tool || p == Phase::Agent || p == Phase::Swarm; }
 
 // The strip along the top: the sessions in key order, packed to the left, each with its key number;
@@ -619,6 +636,11 @@ void drawHome(Model &m) {
         size_t k = strlen(line);
         snprintf(line + k, sizeof(line) - k, "%s%u in background", k ? "  " : "", s->bg);
     }
+    if (asking(*s) && !noteActive(m)) {
+        if (line[0]) fit(SMALL, tx, 124, small, line, T->dim);
+        askBar(tx, 320 - X0 - tx, 144);
+        return;
+    }
     if (line[0]) fit(SMALL, tx, 132, small, line, T->dim);
     hintLine(m, "1-8 or knob: switch  press: go to tab  hold: log");   // card face
 }
@@ -638,6 +660,13 @@ SessionInfo demoSession(const Model &m, const SessionInfo *real) {
     x.sub = 3;
     x.bg = 2;
     x.activeAt = millis();
+    if (x.phase == Phase::Attention) {   // how a permission request looks (the keys still end the preview)
+        strlcpy(x.title, "Permission", sizeof(x.title));
+        strlcpy(x.detail, "Bash: npm test", sizeof(x.detail));
+        strlcpy(x.ask, "demo", sizeof(x.ask));
+    } else {
+        x.ask[0] = '\0';
+    }
     return x;
 }
 
@@ -658,7 +687,9 @@ void drawIconFace(Model &m) {
     uint16_t c = phaseColor(s->phase);
     if (now - m.switchedAt < FLASH_MS && ((now - m.switchedAt) / 120) % 2 == 0)   // just came to the front
         cv->drawRoundRect(1, 1, 318, 168, 10, c);
-    stateIcon(*s, 160, 76, 52);
+    bool ask = asking(*s);
+    if (ask) stateIcon(*s, 160, 58, 40);   // smaller: the request and its answer keys go under it
+    else stateIcon(*s, 160, 76, 52);
     for (uint8_t i = 0; i < st.n; i++) {   // every session, in key order, packed to the left
         const SessionInfo &o = st.s[i];
         int rank = 0;
@@ -672,6 +703,13 @@ void drawIconFace(Model &m) {
     if (noteActive(m)) {
         hintLine(m, nullptr);
         return;
+    }
+    if (ask) {
+        const char *what = s->detail[0] ? s->detail : s->title;
+        int16_t w = utf8Length(what) * SMALL.cw;
+        if (w > 312) w = 312;
+        fit(SMALL, (320 - w) / 2, 104, 52, what, T->text);
+        askBar(0, 320, 122);
     }
     char line[96], what[48];
     phaseText(*s, what, sizeof(what));

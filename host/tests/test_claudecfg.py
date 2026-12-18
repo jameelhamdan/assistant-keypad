@@ -41,11 +41,26 @@ def test_the_turn_hooks_are_installed_and_pretooluse_is_matched(tmp_path, monkey
     assert "matcher" not in hooks["Stop"][0]
 
 
-def test_no_hook_waits(tmp_path, monkeypatch):
+def test_only_the_permission_hook_waits(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     claudecfg.install("/x/keypad")
     hooks = json.loads((tmp_path / "settings.json").read_text())["hooks"]
-    assert {g["hooks"][0]["timeout"] for gs in hooks.values() for g in gs} == {claudecfg.QUICK_TIMEOUT}
+    waits = {ev: g["hooks"][0]["timeout"] for ev, gs in hooks.items() for g in gs}
+    assert waits.pop("PermissionRequest") == claudecfg.DECIDE_TIMEOUT
+    assert set(waits.values()) == {claudecfg.QUICK_TIMEOUT}
+
+
+def test_an_older_install_with_short_timeouts_is_flagged(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    claudecfg.install("/x/keypad")
+    p = tmp_path / "settings.json"
+    m = json.loads(p.read_text())
+    m["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"] = claudecfg.QUICK_TIMEOUT
+    p.write_text(json.dumps(m))
+    st = claudecfg.check("/x/keypad")
+    assert st.old and not st.installed
+    claudecfg.install("/x/keypad")
+    assert claudecfg.check("/x/keypad").installed
 
 
 def test_an_older_install_is_reported_and_replaced(tmp_path, monkeypatch):

@@ -12,7 +12,7 @@ def test_permission_mode_mirrored(env):
     e = env(first_key)
     e.hook("UserPromptSubmit", {"prompt": "hi", "permission_mode": "acceptEdits"})
     wait_status(e, lambda st: st["sessions"] and st["sessions"][0].get("mode") == "acceptEdits")
-    e.hook("PermissionRequest", {"tool_name": "Read", "permission_mode": "default"})  # reported, not answered
+    e.hook_bg("PermissionRequest", {"tool_name": "Read", "permission_mode": "default"})
     wait_status(e, lambda st: st["sessions"] and st["sessions"][0].get("mode") == "default")
 
 
@@ -31,7 +31,7 @@ def test_a_session_that_needs_you_is_shown(env):
     e.hook("SessionStart", {"session_id": "aaaaaaaa-1", "cwd": "/w/one"})
     e.hook("SessionStart", {"session_id": "bbbbbbbb-2", "cwd": "/w/two"})
     e.a.sessions.select("aaaaaaaa")
-    e.hook("PermissionRequest", {"session_id": "bbbbbbbb-2", "cwd": "/w/two", "tool_name": "Bash"})
+    e.hook_bg("PermissionRequest", {"session_id": "bbbbbbbb-2", "cwd": "/w/two", "tool_name": "Bash"})
     st = wait_status(e, lambda st: st["sel"] == "bbbbbbbb")
     assert next(x for x in st["sessions"] if x["id"] == "bbbbbbbb")["state"] == "attention"
 
@@ -135,10 +135,49 @@ def test_answering_at_the_pc_ends_the_attention(env, tmp_path):
     tp.write_text(jl(type="user", message={"content": "go"}), encoding="utf-8")
     e.hook("SessionStart", {"transcript_path": str(tp)})
     add(tp, asst({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}))
-    e.hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "ls"}})
+    res = e.hook_bg("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "ls"}})
     wait_status(e, lambda st: one(st).get("state") == "attention")
     add(tp, jl(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}))
     wait_status(e, lambda st: one(st).get("state") == "thinking")
+    assert res() == {}, "answered in the terminal: the keypad's request is dropped"
+
+
+def asked(e):
+    return wait_status(e, lambda st: one(st).get("ask"))
+
+
+def test_a_permission_request_is_allowed_on_the_keypad(env):
+    e = env(None)
+    res = e.hook_bg("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "ls"}})
+    st = asked(e)
+    e.fake._emit({"t": "answer", "sid": one(st)["id"], "ask": one(st)["ask"], "yes": True})
+    assert res() == {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
+    wait_status(e, lambda st: one(st).get("state") == "thinking" and "ask" not in one(st))
+
+
+def test_a_permission_request_is_denied_on_the_keypad(env):
+    e = env(None)
+    res = e.hook_bg("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "rm -rf /"}})
+    st = asked(e)
+    e.fake._emit({"t": "answer", "sid": one(st)["id"], "ask": one(st)["ask"], "yes": False})
+    d = res()["hookSpecificOutput"]["decision"]
+    assert d["behavior"] == "deny" and d["message"]
+
+
+def test_an_answer_to_an_old_request_decides_nothing(env):
+    e = env(None)
+    res = e.hook_bg("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "ls"}})
+    st = asked(e)
+    assert not e.a.answer(one(st)["id"], "nope", True)
+    e.hook("Stop", {"last_assistant_message": "gave up"})  # Claude Code moved on
+    assert res() == {}
+
+
+def test_without_a_keypad_the_terminal_asks_at_once(env):
+    e = env(connect=False)
+    t0 = time.monotonic()
+    assert e.hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "ls"}}) == {}
+    assert time.monotonic() - t0 < 0.5
 
 
 def test_late_words_after_stop_do_not_restart_the_turn(env, tmp_path):

@@ -9,7 +9,8 @@ def session(id, slot, state, project, name="", title="", detail="", since=72, ag
 SESSIONS = [
     session("aaaa0001", 0, "tool", "money-mind", "Fix tests", "Running", "pytest -q api/", mode="acceptEdits"),
     session("bbbb0002", 1, "swarm", "web", "Redesign settings", "Thinking", "", sub=3, since=245),
-    session("cccc0003", 2, "attention", "infra", "Rotate certs", "Permission", "Bash: kubectl apply -f certs.yaml", ago=40),
+    session("cccc0003", 2, "attention", "infra", "Rotate certs", "Permission", "Bash: kubectl apply -f certs.yaml", ago=40,
+            ask="7"),
     session("dddd0004", 3, "done", "docs", "Write changelog", "Finished", "Added the 3.0 notes to CHANGELOG.md.", ago=95),
     session("eeee0005", 5, "background", "api", "Dev server", "Idle", "", bg=2),
     session("ffff0006", 6, "idle", "ml", "", "Ready", ""),
