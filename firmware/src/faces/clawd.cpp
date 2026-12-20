@@ -60,7 +60,7 @@ void draw(const FaceFrame &f) {
     Phase ph = f.phase;
     uint16_t c = f.c;
     int16_t u = (int16_t)(f.r * 1.1f / 7);   // one "pixel"
-    if (u < 2) u = 2;
+    if (u < 1) u = 1;
     int16_t hp = u / 2;                        // half a pixel: the face's grid
 
     // a new state: a little jump

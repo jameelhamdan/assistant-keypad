@@ -521,13 +521,23 @@ void stateIcon(const SessionInfo &x, int16_t cx, int16_t cy, float r = 30) {
     else if (x.phase == Phase::Error) badge(bx, byDn, br, T->error, 'x');
 }
 
+// No sessions: the chosen face, idle and faint.
+void emptyIcon(int16_t cx, int16_t cy, float r) {
+    if (curFace == 0) { faceSpark(cv, cx, cy, r, 0.13f, T->faint); return; }
+    faceAt(curFace).draw({cv, (float)cx, (float)cy, r, millis() / 1000.0f, 0, Phase::Idle, T->faint, T->bg, T->text,
+                          T->faint, false, 0});
+}
+
 // The small icon of a session in the strip.
 void miniIcon(const SessionInfo &x, int16_t cx, int16_t cy) {
     float t = millis() / 1000.0f;
     uint16_t c = phaseColor(x.phase);
     bool busy = x.phase == Phase::Thinking || x.phase == Phase::Tool || x.phase == Phase::Agent || x.phase == Phase::Swarm;
     if (x.phase == Phase::Attention && ((millis() / 450) & 1)) c = T->faint;
-    faceSpark(cv, cx, cy, x.phase == Phase::Done ? 6 + sinf(t * 3) * 0.6f : 6, busy ? t * 1.2f : 0.13f, c);
+    if (curFace == 0)
+        faceSpark(cv, cx, cy, x.phase == Phase::Done ? 6 + sinf(t * 3) * 0.6f : 6, busy ? t * 1.2f : 0.13f, c);
+    else   // the chosen face, small and still
+        faceAt(curFace).draw({cv, (float)cx, (float)cy, 7, 0, 0, Phase::Idle, c, T->bg, T->text, T->faint, false, 0});
     if (x.phase == Phase::Swarm || x.phase == Phase::Agent) cv->fillCircle(cx + 7, cy - 6, 2, c);
     if (x.phase == Phase::Background) cv->drawCircle(cx, cy, 8, T->faint);
     if (x.phase == Phase::Done) cv->fillCircle(cx + 7, cy + 6, 2, c);
@@ -595,7 +605,7 @@ void drawHome(Model &m) {
     drawStrip(m);
     const SessionInfo *s = m.view >= 0 && m.view < st.n ? &st.s[m.view] : nullptr;
     if (!s) {
-        faceSpark(cv, 58, 88, 28, 0.13f, T->faint);
+        emptyIcon(58, 88, 28);
         text(MONO, 118, 64, "No Claude Code", T->text, true);
         text(MONO, 118, 82, "sessions", T->text, true);
         text(SMALL, 118, 106, "start claude in a project", T->dim);
@@ -679,7 +689,7 @@ void drawIconFace(Model &m) {
         s = &demo;
     }
     if (!s) {
-        faceSpark(cv, 160, 78, 48, 0.13f, T->faint);
+        emptyIcon(160, 78, 48);
         drawLine(SMALL, 0, 150, 320, "no Claude Code sessions", 23, T->dim, 'C');
         return;
     }
