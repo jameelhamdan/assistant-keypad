@@ -200,6 +200,19 @@ def test_the_screen_never_dims_on_a_wire(kp):
     assert kp.backlight() == 80
 
 
+def test_always_full_brightness_never_dims(kp):
+    kp.msg({**sc.SETTINGS, "full": True})
+    kp.msg(sc.one("idle"))
+    kp.power("battery")
+    kp.wait(11000)
+    kp.wait(90000)
+    assert kp.backlight() == 100
+    kp.msg({**sc.SETTINGS, "full": False})
+    kp.wait(11000)
+    kp.wait(90000)
+    assert kp.backlight() == 8
+
+
 def test_on_battery_it_dims_and_something_needing_you_wakes_it(kp):
     kp.msg(sc.one("idle"))
     kp.power("battery")

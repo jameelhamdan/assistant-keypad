@@ -113,6 +113,8 @@ class Server:
                 d.face = b["face"]
             if isinstance(b.get("sound"), bool):
                 d.sound = b["sound"]
+            if isinstance(b.get("full_bright"), bool):
+                d.full_bright = b["full_bright"]
 
         self.a.store.update(id, upd)
         self.hub.send_settings(id)

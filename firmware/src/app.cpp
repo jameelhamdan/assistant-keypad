@@ -141,6 +141,9 @@ void applySettings(JsonDocument &doc) {
         if (f >= 0 && f < faceCount() && f != stored.face) stored.face = (uint8_t)f, changed = true;
     }
     if (doc["sound"].is<bool>() && doc["sound"].as<bool>() != stored.sound) stored.sound = doc["sound"].as<bool>(), changed = true;
+    if (doc["full"].is<bool>() && doc["full"].as<bool>() != stored.full) stored.full = doc["full"].as<bool>(), changed = true;
+    model.full = stored.full;
+    if (model.full) wake();
     model.face = stored.face;
     model.sound = stored.sound;
     soundMute(!model.sound);
@@ -601,7 +604,7 @@ void tick() {
     // Idle on battery: dim the backlight (never during an update, and never when running from a
     // wire). A key press or something needing you lights it up again.
     bool canDim = model.mode == Mode::Home || model.mode == Mode::Detail || model.mode == Mode::Waiting;
-    bool dim = canDim && !model.usbPower && now - model.lastActivity > DIM_AFTER_MS;
+    bool dim = canDim && !model.full && !model.usbPower && now - model.lastActivity > DIM_AFTER_MS;
     if (dim != model.dimmed) {
         model.dimmed = dim;
         markDirty();
@@ -642,6 +645,7 @@ void appBegin() {
     model.brightness = stored.brightness;
     model.face = stored.face < faceCount() ? stored.face : 0;
     model.sound = stored.sound;
+    model.full = stored.full;
     soundMute(!model.sound);
     model.paired = stored.paired;
     model.battery = -1;

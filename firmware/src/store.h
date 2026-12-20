@@ -22,6 +22,7 @@ struct Stored {
     uint8_t brightness;  // 5..100
     uint8_t face;        // home icon theme (Face)
     bool sound;          // chimes on the speaker
+    bool full;           // always full brightness: never dimmed, brightness ignored
 };
 
 void storeLoad(Stored &s);

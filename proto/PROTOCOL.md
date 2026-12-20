@@ -36,7 +36,7 @@ later frames = AES-256-GCM(k_dir, nonce = 4 zero bytes || u64 BE counter, plaint
 ```json
 {"t":"hello","v":5,"host":"MacBook","time":1727712000}
 {"t":"ping"}
-{"t":"settings","brightness":80,"name":"Desk keypad","face":0,"sound":true}   face: 0 spark, 1 blob, 2 clawd, 3 vocaloid; both optional
+{"t":"settings","brightness":80,"name":"Desk keypad","face":0,"sound":true,"full":false}   face: 0 spark, 1 blob, 2 clawd, 3 vocaloid; full: always 100%, never dims; all three optional
 {"t":"status","sessions":[{"id":"abc12345","slot":0,"project":"api","name":"Fix tests","state":"tool","title":"Running",
  "detail":"pytest","since":42,"ago":1,"mode":"acceptEdits","sub":2,"bg":1}],"sel":"abc12345"}
                                                          "ask":"7" on an attention session: a permission request the keypad may answer

@@ -151,7 +151,7 @@ int main() {
             }
             printf("SHOT %s\n", line + 5); fflush(stdout);
         } else if (!strcmp(line, "backlight")) {   // what main.cpp would set the backlight to
-            printf("BACKLIGHT %d\n", model.dimmed && model.brightness > DIM_PCT ? DIM_PCT : model.brightness); fflush(stdout);
+            printf("BACKLIGHT %d\n", model.full ? 100 : model.dimmed && model.brightness > DIM_PCT ? DIM_PCT : model.brightness); fflush(stdout);
         } else if (!strncmp(line, "power ", 6)) { simUsb = !strcmp(line + 6, "usb");
         } else if (!strncmp(line, "host ", 5)) { hostOn = !strcmp(line + 5, "on"); lastPing = sim_now;
         } else if (!strcmp(line, "quit")) break;

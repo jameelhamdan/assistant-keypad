@@ -60,6 +60,7 @@ struct Model {
     uint8_t brightness;
     uint8_t face;             // index into the faces (faces/face.cpp)
     bool sound;
+    bool full;                // always full brightness (never dims)
     bool dimmed;              // idle: backlight down; the next key only wakes it, something needing you wakes it fully
     uint32_t lastActivity;    // millis() of the last key, request or toast
     char name[25];

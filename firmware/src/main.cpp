@@ -54,7 +54,7 @@ void loop() {
         uiRender(model);
         lastFrame = now;
     }
-    uint8_t want = model.dimmed && model.brightness > DIM_PCT ? DIM_PCT : model.brightness;
+    uint8_t want = model.full ? 100 : model.dimmed && model.brightness > DIM_PCT ? DIM_PCT : model.brightness;
     if (want != appliedBrightness) {
         appliedBrightness = want;
         uiBrightness(appliedBrightness);

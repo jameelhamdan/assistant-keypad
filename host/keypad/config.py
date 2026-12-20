@@ -137,6 +137,7 @@ class Device:
     brightness: int = 80
     face: int = 0  # home icon look: index into FACES
     sound: bool = True  # chimes on the keypad's speaker
+    full_bright: bool = False  # always full brightness: never dims, the brightness setting is ignored
     last_ip: str = ""
     ssid: str = ""
 

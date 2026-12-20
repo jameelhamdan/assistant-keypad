@@ -37,6 +37,7 @@ void storeLoad(Stored &s) {
     s.brightness = prefs.getUChar("bright", 80);
     s.face = prefs.getUChar("face", 0);
     s.sound = prefs.getBool("sound", true);
+    s.full = prefs.getBool("full", false);
     prefs.end();
 }
 
@@ -59,5 +60,6 @@ void storeSave(const Stored &s) {
     prefs.putUChar("bright", s.brightness);
     prefs.putUChar("face", s.face);
     prefs.putBool("sound", s.sound);
+    prefs.putBool("full", s.full);
     prefs.end();
 }

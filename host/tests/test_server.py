@@ -62,3 +62,12 @@ def test_an_update_is_only_done_when_the_keypad_comes_back_with_the_new_firmware
     assert srv.check_updated("kp-1", None) is None
     srv.a.hub = type("H", (), {"wait_reconnect": lambda s, i, o, t: None})()
     assert "did not reconnect" in srv.check_updated("kp-1", None)
+
+
+def test_always_full_brightness_is_a_keypad_setting(home):
+    srv = server(home)
+    srv.a.store.update("kp-1", lambda d: None)
+    sent = []
+    srv.a.hub = type("Hub", (), {"send_settings": staticmethod(sent.append)})()
+    assert call(srv, "PATCH", "/devices/kp-1", {"full_bright": True})[0] == 200
+    assert srv.a.store.device("kp-1").full_bright and sent == ["kp-1"]

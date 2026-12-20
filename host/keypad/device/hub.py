@@ -388,12 +388,12 @@ class Hub:
             self.send_settings(c.id)
 
     def send_settings(self, dev_id: str) -> None:
-        """Pushes brightness, name, face and sound to one keypad."""
+        """Pushes brightness, name, face, sound and always-full-brightness to one keypad."""
         c, d = self.get(dev_id), self.store.device(dev_id)
         if not c or not d:
             return
         c.send({"t": "settings", "brightness": d.brightness, "name": proto.fit(d.name, proto.DEVICE_NAME),
-                "face": d.face, "sound": d.sound})
+                "face": d.face, "sound": d.sound, "full": d.full_bright})
 
     def _handle(self, c: Conn, m: dict[str, Any]) -> None:
         c._deliver(m)
