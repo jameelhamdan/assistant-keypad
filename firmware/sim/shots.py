@@ -12,7 +12,7 @@ from keypad_sim import Sim
 out = Path(__file__).parent / "out"
 tiles: list[tuple[str, Image.Image]] = []
 with Sim() as kp:
-    kp.msg(sc.HELLO); kp.msg(sc.SETTINGS)
+    kp.msg(sc.HELLO); kp.msg({**sc.SETTINGS, "face": 2})  # Clawd
     kp.msg({"t": "status", "sessions": [], "sel": ""})
     kp.wait(1000)
     tiles.append(("no sessions", kp.image()))
