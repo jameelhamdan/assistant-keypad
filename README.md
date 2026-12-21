@@ -2,7 +2,7 @@
 
 A desk monitor and tab switcher for [Claude Code](https://claude.com/claude-code). A small color screen shows what your sessions are doing with an animated Claude icon (thinking, running a tool, agents, background work, needs you, finished); the session that needs you comes to the front, and a key brings its terminal tab up on the PC. It talks to the PC over Wi-Fi (USB is for power, pairing and flashing). macOS and Windows.
 
-![All keypad screens](docs/img/screens.png)
+![All keypad screens, animated](docs/img/demo.gif)
 
 ## Keys
 

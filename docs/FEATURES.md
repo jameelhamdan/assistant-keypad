@@ -79,4 +79,4 @@ Everything Keypad does today. **Status** says how far each feature has been chec
 | Whole-product tests | The real host (hooks, dialogs, hub) drives the simulated keypad and gets key presses back as decisions |
 | Wi-Fi test rig | A fake keypad over a real encrypted TCP socket with the firmware's handshake rules |
 | CI | Host tests, firmware build, simulator tests, Windows and macOS installers, a GitHub release per version tag |
-| Screenshot gallery | `firmware/sim/shots.py` renders every screen; the README image comes from it |
+| Screenshot gallery | `firmware/sim/shots.py` renders every screen; `demo.py` records it animated for the README |
